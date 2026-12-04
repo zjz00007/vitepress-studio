@@ -1,0 +1,105 @@
+import {
+  slotOf,
+  partition,
+  replaceSlot,
+  serializeScripts,
+  parseScriptSnippets,
+  detectTrackingIds,
+  replaceTrackingId,
+  rebaseShareUrls,
+  withBase,
+  toAbsolute
+} from '../src/client/src/lib/headSlots'
+import type { HeadConfig } from '../src/shared/types'
+
+let failed = 0
+function eq(label: string, actual: unknown, expected: unknown): void {
+  const a = JSON.stringify(actual)
+  const b = JSON.stringify(expected)
+  if (a === b) console.log(`  ok   ${label}`)
+  else {
+    failed++
+    console.log(`  FAIL ${label}\n       actual  = ${a}\n       expected= ${b}`)
+  }
+}
+
+console.log('1) 槽位归属')
+eq('link rel=icon', slotOf(['link', { rel: 'icon', href: '/favicon.ico' }]), 'favicon')
+eq('link rel=apple-touch-icon', slotOf(['link', { rel: 'apple-touch-icon', href: '/a.png' }]), 'favicon')
+eq('og:image 托管', slotOf(['meta', { property: 'og:image', content: 'x' }]), 'share')
+eq('twitter:card 托管', slotOf(['meta', { name: 'twitter:card', content: 'summary' }]), 'share')
+eq('og:title 落 other', slotOf(['meta', { property: 'og:title', content: 'x' }]), 'other')
+eq('og:url 落 other', slotOf(['meta', { property: 'og:url', content: 'x' }]), 'other')
+eq('meta keywords 独立槽位', slotOf(['meta', { name: 'keywords', content: '' }]), 'keywords')
+eq('script 归 script', slotOf(['script', {}, 'x()']), 'script')
+
+console.log('2) 砍掉站长验证卡片后，已有条目自动落进 other（不丢数据）')
+eq('verify → other', slotOf(['meta', { name: 'google-site-verification', content: 'abc' }]), 'other')
+
+console.log('3) script 文本往返')
+const gtag: HeadConfig[] = [
+  ['script', { src: 'https://www.googletagmanager.com/gtag/js?id=G-ABC123', async: 'async' }],
+  ['script', {}, "window.dataLayer=[];\ngtag('config', 'G-ABC123');"]
+]
+const text = serializeScripts(gtag)
+eq(
+  '序列化',
+  text,
+  '<script src="https://www.googletagmanager.com/gtag/js?id=G-ABC123" async></script>\n<script>window.dataLayer=[];\ngtag(\'config\', \'G-ABC123\');</script>'
+)
+eq('往返一致', serializeScripts(parseScriptSnippets(text)), text)
+
+console.log('4) 跟踪 ID 识别与同步替换')
+eq('识别 gtag', detectTrackingIds(text).gtag, ['G-ABC123'])
+eq('识别 baidu', detectTrackingIds('hm.baidu.com/hm.js?f8e2d1').baidu, ['f8e2d1'])
+const replaced = replaceTrackingId(text, 'gtag', 'G-ABC123', 'G-XYZ789')
+eq('加载器已改', replaced.includes('gtag/js?id=G-XYZ789'), true)
+eq('配置已改', replaced.includes("gtag('config', 'G-XYZ789')"), true)
+eq('无残留旧 ID', replaced.includes('G-ABC123'), false)
+
+console.log('5) 站点网址改写分享地址')
+const head: HeadConfig[] = [
+  ['meta', { property: 'og:image', content: 'https://old.com/images/og.png' }],
+  ['meta', { name: 'twitter:image', content: 'https://old.com/images/og.png' }],
+  ['meta', { property: 'og:title', content: 'keep' }],
+  ['link', { rel: 'icon', href: '/favicon.ico' }]
+]
+const rebased = rebaseShareUrls(head, 'https://old.com', 'https://new.com')
+eq('og:image 换域名', rebased[0][1].content, 'https://new.com/images/og.png')
+eq('twitter:image 换域名', rebased[1][1].content, 'https://new.com/images/og.png')
+eq('og:title 不动', rebased[2], ['meta', { property: 'og:title', content: 'keep' }])
+eq('link 不动', rebased[3], ['link', { rel: 'icon', href: '/favicon.ico' }])
+eq(
+  '首次填域名补绝对地址',
+  rebaseShareUrls([['meta', { property: 'og:image', content: '/images/og.png' }]], '', 'https://new.com')[0][1].content,
+  'https://new.com/images/og.png'
+)
+
+console.log('6) 槽位替换只动自己的条目')
+const mixed: HeadConfig[] = [
+  ['meta', { name: 'keywords', content: 'k' }],
+  ['link', { rel: 'icon', href: '/old.ico' }],
+  ['meta', { property: 'og:title', content: 't' }]
+]
+eq('换 favicon 不碰 other', replaceSlot(mixed, 'favicon', [['link', { rel: 'icon', href: '/new.ico' }]]), [
+  ['meta', { name: 'keywords', content: 'k' }],
+  ['link', { rel: 'icon', href: '/new.ico' }],
+  ['meta', { property: 'og:title', content: 't' }]
+])
+eq(
+  '分区计数',
+  Object.fromEntries(Object.entries(partition(mixed)).map(([k, v]) => [k, v.length])),
+  { favicon: 1, share: 0, script: 0, keywords: 1, other: 1 }
+)
+
+console.log('7) 路径工具')
+eq('withBase 补前缀', withBase('/images/a.png', '/docs/'), '/docs/images/a.png')
+eq('withBase 已含前缀', withBase('/docs/a.png', '/docs/'), '/docs/a.png')
+eq('toAbsolute 无域名原样', toAbsolute('/a.png', ''), '/a.png')
+eq('toAbsolute 拼域名', toAbsolute('/a.png', 'https://x.com'), 'https://x.com/a.png')
+
+if (failed) {
+  console.log(`\n${failed} 项失败`)
+  process.exit(1)
+}
+console.log('\n全部通过')

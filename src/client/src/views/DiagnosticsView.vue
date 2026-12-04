@@ -1,0 +1,138 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { NButton, NEmpty, createDiscreteApi } from 'naive-ui'
+import { api } from '../api'
+import type { DiagnosticItem, DiagnosticReport } from '../../../shared/types'
+
+const { dialog, message } = createDiscreteApi(['message', 'dialog'])
+
+const scanning = ref(false)
+const report = ref<DiagnosticReport | null>(null)
+const fixing = ref(false)
+
+async function runScan(): Promise<void> {
+  scanning.value = true
+  try {
+    report.value = await api.diagnosticsScan()
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    scanning.value = false
+  }
+}
+
+const items = computed(() => report.value?.items ?? [])
+const fixableItems = computed(() => items.value.filter((i) => i.fixable))
+const errCount = computed(() => items.value.filter((i) => i.severity === 'error').length)
+const warnCount = computed(() => items.value.filter((i) => i.severity === 'warning').length)
+const infoCount = computed(() => items.value.filter((i) => i.severity === 'info').length)
+
+async function runFix(): Promise<void> {
+  if (fixableItems.value.length === 0) return
+  dialog.info({
+    title: '一键修复',
+    content: `将为 ${fixableItems.value.length} 个缺少标题的页面按一级标题/文件名补全 Frontmatter title，其余问题仅提示。继续？`,
+    positiveText: '执行修复',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      fixing.value = true
+      try {
+        const res = await api.diagnosticsFix(fixableItems.value)
+        message.success(`已修复 ${res.fixed} 项，跳过 ${res.skipped} 项（需人工处理）`)
+        await runScan()
+      } catch (e) {
+        message.error((e as Error).message)
+      } finally {
+        fixing.value = false
+      }
+    }
+  })
+}
+
+function fixOne(item: DiagnosticItem): void {
+  dialog.info({
+    title: '自动修复',
+    content: `将按一级标题/文件名补全 ${item.file ?? '该页面'} 的 Frontmatter title，修复前自动备份。继续？`,
+    positiveText: '执行修复',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const res = await api.diagnosticsFix([item])
+        message.success(`已修复 ${res.fixed} 项`)
+        await runScan()
+      } catch (e) {
+        message.error((e as Error).message)
+      }
+    }
+  })
+}
+
+const severityClass = (s: DiagnosticItem['severity']): string =>
+  s === 'error' ? 'red' : s === 'warning' ? 'orange' : 'blue'
+const severityText = (s: DiagnosticItem['severity']): string =>
+  s === 'error' ? '错误' : s === 'warning' ? '警告' : '建议'
+</script>
+
+<template>
+  <div>
+    <!-- 汇总卡 -->
+    <div class="card summary-card" style="margin-bottom: 16px">
+      <div class="summary-item">
+        <div class="summary-label">问题总数</div>
+        <div class="summary-value" :style="{ color: items.length === 0 ? 'var(--primary)' : 'var(--error)' }">
+          {{ report ? items.length : '—' }}
+        </div>
+      </div>
+      <div class="summary-item"><div class="summary-label">错误</div><div class="summary-value">{{ report ? errCount : '—' }}</div></div>
+      <div class="summary-item"><div class="summary-label">警告</div><div class="summary-value">{{ report ? warnCount : '—' }}</div></div>
+      <div class="summary-item"><div class="summary-label">建议</div><div class="summary-value">{{ report ? infoCount : '—' }}</div></div>
+      <div class="spacer" />
+      <span v-if="report" class="tag" :class="items.length === 0 ? 'green' : 'orange'">
+        {{ items.length === 0 ? '未发现问题' : `共扫描 ${report.pageCount} 个页面` }}
+      </span>
+    </div>
+
+    <!-- 问题列表 -->
+    <div class="card list-card">
+      <div class="toolbar">
+        <span class="small muted"></span>
+        <div class="spacer" />
+        <span v-if="report" class="small muted">共 {{ items.length }} 项</span>
+        <NButton size="small" :loading="scanning" @click="runScan">重新扫描</NButton>
+        <NButton v-if="fixableItems.length > 0" size="small" type="primary" :loading="fixing" @click="runFix">
+          一键修复（{{ fixableItems.length }}）
+        </NButton>
+      </div>
+      <NEmpty v-if="!report" class="empty-block" description="点击「重新扫描」检查站点问题" />
+      <NEmpty v-else-if="items.length === 0" class="empty-block" description="未发现问题，站点状态良好" />
+      <div v-else class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 90px">级别</th>
+              <th style="width: 240px">文件</th>
+              <th>问题描述</th>
+              <th style="width: 110px; text-align: right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(item, i) in items.slice(0, 50)" :key="i">
+              <td><span class="tag" :class="severityClass(item.severity)">{{ severityText(item.severity) }}</span></td>
+              <td class="cell-path">{{ item.file || '—' }}</td>
+              <td>{{ item.message }}</td>
+              <td>
+                <div class="ops">
+                  <button v-if="item.fixable" type="button" class="link" @click="fixOne(item)">自动修复</button>
+                  <span v-else class="link muted" style="cursor: default">需手动处理</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table-foot">
+        <div class="hint">「一键修复」仅自动补全缺失的 title（按 h1 → 文件名），所有修复均先备份再写入。</div>
+      </div>
+    </div>
+  </div>
+</template>

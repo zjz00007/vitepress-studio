@@ -1,0 +1,65 @@
+{
+  "name": "vitepress-studio",
+  "version": "0.1.0",
+  "description": "VitePress 可视化配置管理工具：CLI + 本地浏览器后台",
+  "type": "module",
+  "license": "MIT",
+  "author": "VitePress Studio <zjz07@163.com> (https://www.sssi.cn)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zjz00007/vitepress-studio.git"
+  },
+  "homepage": "https://github.com/zjz00007/vitepress-studio#readme",
+  "bugs": {
+    "url": "https://github.com/zjz00007/vitepress-studio/issues"
+  },
+  "keywords": [
+    "vitepress",
+    "static-site",
+    "cms",
+    "admin",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "vp-studio": "./bin/vp-studio.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "ARCHITECTURE.md",
+    "CONFIG-COVERAGE.md"
+  ],
+  "scripts": {
+    "dev:client": "node scripts/copy-vditor.mjs && vite --config vite.config.client.ts",
+    "dev:server": "tsx watch src/server/cli/index.ts",
+    "test": "tsx scripts/headslots.test.ts",
+    "build": "npm run build:client && npm run build:server",
+    "build:client": "node scripts/copy-vditor.mjs && vite build --config vite.config.client.ts",
+    "build:server": "tsc -p tsconfig.server.json",
+    "start": "node bin/vp-studio.mjs"
+  },
+  "dependencies": {
+    "@fastify/static": "^8.0.3",
+    "chokidar": "^4.0.1",
+    "fastify": "^5.2.1",
+    "gray-matter": "^4.0.3",
+    "open": "^10.1.0",
+    "picocolors": "^1.1.1"
+  },
+  "devDependencies": {
+    "@codemirror/lang-markdown": "^6.3.1",
+    "@types/node": "^24.3.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "codemirror": "^6.0.1",
+    "naive-ui": "^2.41.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.2",
+    "vditor": "^4.0.1",
+    "vite": "^7.1.2",
+    "vue": "^3.5.13",
+    "vuedraggable": "^4.1.0"
+  }
+}

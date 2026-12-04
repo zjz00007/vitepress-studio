@@ -1,0 +1,134 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+
+export interface PreviewStatus {
+  running: boolean
+  url: string
+  port: number
+  logs: string[]
+  startedAt: string | null
+}
+
+const MAX_LOG_LINES = 300
+
+/**
+ * VitePress 开发服务器调度器。
+ * 合并捕获 stdout 与 stderr（VitePress 正常输出写入 stderr）。
+ */
+export class PreviewScheduler {
+  private child: ChildProcess | null = null
+  private logs: string[] = []
+  private startedAt: string | null = null
+
+  constructor(
+    private root: string,
+    private srcDir: string,
+    private port = 5174
+  ) {}
+
+  isRunning(): boolean {
+    return this.child !== null && this.child.exitCode === null && !this.child.killed
+  }
+
+  status(): PreviewStatus {
+    return {
+      running: this.isRunning(),
+      url: `http://127.0.0.1:${this.port}`,
+      port: this.port,
+      logs: this.logs.slice(-MAX_LOG_LINES),
+      startedAt: this.startedAt
+    }
+  }
+
+  start(): PreviewStatus {
+    if (this.isRunning()) return this.status()
+    this.logs = []
+    this.startedAt = new Date().toISOString()
+
+    const { command, args } = this.pickCommand()
+    const child = spawn(command, args, {
+      cwd: this.root,
+      env: { ...process.env },
+      windowsHide: true,
+      shell: false
+    })
+    this.child = child
+
+    const append = (chunk: Buffer): void => {
+      for (const line of chunk.toString().split(/\r?\n/)) {
+        if (line.trim()) this.logs.push(line)
+      }
+      if (this.logs.length > MAX_LOG_LINES * 2) this.logs = this.logs.slice(-MAX_LOG_LINES)
+    }
+    // VitePress 正常输出写入 stderr，两者必须合并捕获
+    child.stdout?.on('data', append)
+    child.stderr?.on('data', append)
+    child.on('error', (e) => {
+      this.logs.push(`预览进程启动失败: ${e.message}`)
+      if (this.child === child) {
+        this.child = null
+        this.startedAt = null
+      }
+    })
+    child.on('exit', () => {
+      if (this.child === child) {
+        this.child = null
+        this.startedAt = null
+      }
+    })
+    return this.status()
+  }
+
+  /** Windows 下需终止整个进程树，避免 npx.cmd 留下孤儿 node 进程 */
+  async stop(): Promise<void> {
+    const child = this.child
+    if (!child) return
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        // 兜底强杀
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+        } else {
+          child.kill('SIGKILL')
+        }
+        resolve()
+      }, 2000)
+      child.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+      if (process.platform === 'win32' && child.pid) {
+        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+      } else {
+        child.kill('SIGTERM')
+      }
+    })
+    this.child = null
+    this.startedAt = null
+  }
+
+  private pickCommand(): { command: string; args: string[] } {
+    // 优先直接调用本地安装的 vitepress，避免 npx 解析开销与 Windows npx.cmd 差异
+    try {
+      const req = createRequire(path.join(this.root, 'package.json'))
+      const pkgJson = req.resolve('vitepress/package.json') as string
+      const binJs = path.join(path.dirname(pkgJson), 'bin', 'vitepress.js')
+      if (fs.existsSync(binJs)) {
+        return {
+          command: process.execPath,
+          args: [binJs, 'dev', this.srcDir, '--port', String(this.port), '--host', '127.0.0.1']
+        }
+      }
+      throw new Error('local vitepress bin not found')
+    } catch {
+      // 回退 npx（Windows 需 npx.cmd，且 spawn .cmd 必须 shell:true）
+      const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+      return {
+        command: npx,
+        args: ['vitepress', 'dev', this.srcDir, '--port', String(this.port), '--host', '127.0.0.1']
+      }
+    }
+  }
+}

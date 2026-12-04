@@ -1,0 +1,265 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { NAlert, NButton, NCode, NModal, createDiscreteApi } from 'naive-ui'
+import { api } from '../api'
+import { loadAll, navigate, useStudio } from '../store'
+import { columnOptions } from '../lib/columns'
+import type { ManagedPreviewResponse } from '../../../shared/types'
+
+const studio = useStudio()
+const { message, dialog } = createDiscreteApi(['message', 'dialog'])
+
+// ---------- 图标（与原型 icon sprite 同源） ----------
+const icons: Record<string, string> = {
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+  edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/>',
+  columns: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="8" y1="13" x2="16" y2="13"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+  layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/>',
+  hammer: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>'
+}
+
+// ---------- 概览统计（best-effort，失败时显示占位） ----------
+const postCount = ref<number | null>(null)
+const imageCount = ref<number | null>(null)
+const imageSizeBytes = ref(0)
+const backupCount = ref<number | null>(null)
+const build = ref<{ lastResult: boolean | null; finishedAt: string | null; running: boolean } | null>(null)
+
+const columnCount = computed(() => columnOptions(studio.pages, studio.config.columns).length)
+
+const buildLabel = computed(() => {
+  if (!build.value) return '—'
+  if (build.value.running) return '构建中…'
+  if (build.value.lastResult === true) return '构建成功'
+  if (build.value.lastResult === false) return '构建失败'
+  return '从未构建'
+})
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(2)} MB`
+}
+
+function fmtTime(iso: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+onMounted(async () => {
+  void api.listPosts().then((r) => (postCount.value = r.posts.length)).catch(() => {})
+  void api
+    .listImages()
+    .then((r) => {
+      imageCount.value = r.images.length
+      imageSizeBytes.value = r.images.reduce((s, i) => s + i.size, 0)
+    })
+    .catch(() => {})
+  void api.listBackups().then((r) => (backupCount.value = (r.records as unknown[]).length)).catch(() => {})
+  void api.buildStatus().then((r) => (build.value = r)).catch(() => {})
+})
+
+/** 快捷入口（与原型一致：动宾短语 + 图标） */
+const entries = [
+  { key: 'content', icon: icons.edit, title: '写文章', desc: '新增并编辑文档' },
+  { key: 'columns', icon: icons.columns, title: '管栏目', desc: '创建栏目与栏目页' },
+  { key: 'media', icon: icons.image, title: '传图片', desc: '媒体库统一管理' },
+  { key: 'home', icon: icons.layout, title: '配首页', desc: 'Hero 与特性卡片' },
+  { key: 'build', icon: icons.hammer, title: '构建站点', desc: '生成静态产物' },
+  { key: 'backup', icon: icons.database, title: '备份回滚', desc: '查看历史并恢复' }
+]
+
+// ---------- 接入方式（托管 / 注入 / 未接入） ----------
+const showManagedModal = ref(false)
+const managedPreview = ref<ManagedPreviewResponse | null>(null)
+const managedBusy = ref(false)
+
+async function openManagedFlow(): Promise<void> {
+  managedBusy.value = true
+  try {
+    const p = await api.managedPreview()
+    if (!p.canManage) {
+      message.warning(p.reason ?? '当前项目不适用托管模式')
+      return
+    }
+    managedPreview.value = p
+    showManagedModal.value = true
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    managedBusy.value = false
+  }
+}
+
+async function confirmManagedEnable(): Promise<void> {
+  if (!managedPreview.value) return
+  managedBusy.value = true
+  try {
+    await api.managedEnable(managedPreview.value.revertContent ? { revertContent: managedPreview.value.revertContent } : {})
+    message.success('托管模式已启用，之后所有配置只写入 studio.config.json')
+    showManagedModal.value = false
+    await loadAll()
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    managedBusy.value = false
+  }
+}
+
+function exitManaged(): void {
+  dialog.warning({
+    title: '退出托管模式？',
+    content: '将删除自动生成的 .vitepress/config 包装配置（删除前自动备份），站点将不再加载 Studio 的可视化配置。可随时重新接入。',
+    positiveText: '退出托管',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await api.managedDisable()
+        message.success('已退出托管模式')
+        await loadAll()
+      } catch (e) {
+        message.error((e as Error).message)
+      }
+    }
+  })
+}
+</script>
+
+<template>
+  <div>
+    <NAlert v-if="studio.project && studio.project.shadowedKeys.length > 0" type="warning" title="配置被 config.mts 遮蔽" style="margin-bottom: 16px">
+      <div style="font-size: 13px; line-height: 1.7">
+        {{ studio.project.configRelPath }} 中仍存在字面量配置（{{ studio.project.shadowedKeys.join('、') }}），
+        会整体覆盖 Studio 的可视化配置。请手动删除这些字段，交给 Studio 管理。
+      </div>
+    </NAlert>
+
+    <!-- 统计卡 -->
+    <div class="grid g4">
+      <div class="stat">
+        <div class="stat-label">文章总数</div>
+        <div class="stat-value">{{ postCount ?? '—' }}</div>
+        <div class="stat-foot">分布于 {{ columnCount }} 个栏目</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">栏目数</div>
+        <div class="stat-value">{{ columnCount }}</div>
+        <div class="stat-foot">来自 {{ studio.project?.srcDir ?? 'docs' }}/ 目录</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最近构建</div>
+        <div
+          class="stat-value"
+          :style="`font-size:20px;color:${build?.running ? 'var(--info)' : build?.lastResult === true ? 'var(--primary)' : build?.lastResult === false ? 'var(--error)' : 'var(--text3)'}`"
+        >
+          {{ buildLabel }}
+        </div>
+        <div class="stat-foot">{{ build?.finishedAt ? `${fmtTime(build.finishedAt)} 完成` : '前往「构建发布」开始' }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">媒体资源</div>
+        <div class="stat-value">{{ imageCount ?? '—' }}</div>
+        <div class="stat-foot">占用 {{ fmtBytes(imageSizeBytes) }}</div>
+      </div>
+    </div>
+
+    <div class="grid g2 mt16">
+      <!-- 项目信息 -->
+      <div class="card" style="margin-bottom: 0">
+        <div class="card-title">项目信息 <span class="card-sub">来自 config.mts 与 package.json</span></div>
+        <table class="kv" v-if="studio.project">
+          <tbody>
+            <tr><td>项目路径</td><td class="mono">{{ studio.project.root }}</td></tr>
+            <tr><td>文档目录</td><td class="mono">{{ studio.project.srcDir }}/</td></tr>
+            <tr>
+              <td>VitePress</td>
+              <td>{{ studio.project.vitepressVersion ?? '未知' }} <span class="tag green">受支持</span></td>
+            </tr>
+            <tr><td>包管理器</td><td>{{ studio.project.packageManager }}</td></tr>
+            <tr><td>配置文件</td><td class="mono">{{ studio.project.configRelPath ?? '未找到' }}</td></tr>
+            <tr>
+              <td>studio.config.json</td>
+              <td>
+                <span class="tag" :class="studio.studioConfigExists ? 'green' : 'gray'">
+                  {{ studio.studioConfigExists ? '已生成' : '未生成' }}
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="status-line">
+          <span v-if="studio.managed" class="tag green">托管模式 · 零文件修改（删除 config/index.* 即脱离）</span>
+          <span v-else-if="studio.injected" class="tag blue">注入模式 · config.mts 已含合并入口</span>
+          <span v-else class="tag orange">未接入 —— 保存配置时将引导完成一次性接入</span>
+          <template v-if="studio.managed">
+            <NButton size="tiny" quaternary @click="exitManaged">退出托管</NButton>
+          </template>
+          <template v-else-if="studio.injected && studio.canManage">
+            <NButton size="tiny" type="primary" secondary :loading="managedBusy" @click="openManagedFlow">切换到托管</NButton>
+          </template>
+          <template v-else-if="!studio.injected && studio.canManage">
+            <NButton size="tiny" type="primary" :loading="managedBusy" @click="openManagedFlow">立即接入</NButton>
+          </template>
+          <span class="small muted">备份 {{ backupCount ?? '—' }} 份</span>
+        </div>
+      </div>
+
+      <!-- 快捷入口 -->
+      <div class="card" style="margin-bottom: 0">
+        <div class="card-title">快捷入口</div>
+        <div class="grid g2">
+          <button v-for="e in entries" :key="e.key" type="button" class="entry" @click="navigate(e.key)">
+            <span class="entry-icon">
+              <svg class="icon" viewBox="0 0 24 24" v-html="e.icon" />
+            </span>
+            <span>
+              <span class="entry-title">{{ e.title }}</span>
+              <span class="entry-desc">{{ e.desc }}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="row mt16" style="justify-content: flex-end">
+      <NButton size="small" @click="navigate('diagnostics')">
+        <svg class="icon" viewBox="0 0 24 24" style="width: 14px; height: 14px; margin-right: 4px" v-html="icons.activity" />
+        项目诊断
+      </NButton>
+    </div>
+
+    <!-- 托管模式接入/切换确认（变更预览硬绑定：展示将生成的完整文件） -->
+    <NModal
+      :show="showManagedModal"
+      preset="card"
+      title="启用托管模式"
+      style="width: 680px"
+      :bordered="false"
+      @update:show="(v: boolean) => (showManagedModal = v)"
+    >
+      <NAlert type="info" style="margin-bottom: 12px" title="将生成一个包装配置文件（仅此一个，不修改你的任何文件）">
+        <div style="font-size: 13px; line-height: 1.7">
+          Studio 将在 <b class="mono">{{ managedPreview?.targetPath }}</b> 生成如下内容：利用 VitePress 优先解析
+          config/index.* 的规则合并 studio.config.json 与你的配置（你的字面量键优先）。此操作仅一次，
+          之后所有可视化配置只写入 studio.config.json；删除该文件即可完全脱离工具。
+        </div>
+      </NAlert>
+      <NAlert v-if="managedPreview?.revertContent" type="warning" style="margin-bottom: 12px" title="同时还原 config.mts">
+        检测到 config.mts 中的 Studio 注入，切换后将移除注入的两行（写入前自动备份，可回滚）。
+      </NAlert>
+      <div style="max-height: 300px; overflow: auto; margin-bottom: 12px">
+        <NCode :code="managedPreview?.wrapperContent ?? ''" language="ts" style="font-size: 12px" />
+      </div>
+      <div class="modal-actions">
+        <NButton @click="showManagedModal = false">取消</NButton>
+        <NButton type="primary" :loading="managedBusy" @click="confirmManagedEnable">确认启用托管</NButton>
+      </div>
+    </NModal>
+  </div>
+</template>

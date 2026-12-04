@@ -1,0 +1,16 @@
+node_modules/
+dist/
+src/client/public/vditor/
+
+# 本地运行时产物
+.vitepress/.studio/
+.vitepress/cache/
+.vitepress/dist/
+*.log
+*.zip
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

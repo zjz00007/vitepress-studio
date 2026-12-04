@@ -1,0 +1,165 @@
+import type {
+  ConfigApplyRequest,
+  ConfigApplyResponse,
+  ConfigPreviewRequest,
+  ConfigPreviewResponse,
+  ConfigResponse,
+  InjectPreviewResponse,
+  PageNode,
+  ProjectInfo,
+  FileCreateRequest,
+  FileRenameRequest,
+  MarkdownReadResponse,
+  MarkdownSaveRequest,
+  MarkdownSaveResponse,
+  PostCreateRequest,
+  PostCreateResponse,
+  PostSummary,
+  ColumnListResponse,
+  ColumnCreateRequest,
+  ColumnCreateResponse,
+  PreviewStatusResponse,
+  SidebarGenerateRequest,
+  SidebarGenerateResponse,
+  LinkScanResponse,
+  UploadRequest,
+  UploadResponse,
+  ImageListResponse,
+  ImageDeleteRequest,
+  BuildStatusResponse,
+  DiagnosticReport,
+  DiagnosticItem,
+  DiagnosticsFixResponse,
+  DeployPlatform,
+  DeployPreviewResponse,
+  DeployApplyResponse,
+  PublishCheckResponse,
+  PublishPreviewRequest,
+  PublishPreviewResponse,
+  PublishApplyRequest,
+  PublishApplyResponse,
+  ManagedPreviewResponse,
+  ManagedEnableRequest,
+  ManagedEnableResponse,
+  ManagedDisableResponse,
+  SetupEnvResponse,
+  SetupOptions,
+  SetupStatusResponse,
+  SetupRecheckResponse
+} from '../../shared/types'
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public data?: unknown
+  ) {
+    super(message)
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init
+  })
+  let data: unknown = null
+  try {
+    data = await res.json()
+  } catch { /* 空响应 */ }
+  if (!res.ok) {
+    const msg =
+      typeof data === 'object' && data !== null && 'error' in (data as Record<string, unknown>)
+        ? String((data as Record<string, unknown>).error)
+        : `请求失败 (${res.status})`
+    throw new ApiError(msg, res.status, data)
+  }
+  return data as T
+}
+
+export const api = {
+  getProject: () =>
+    request<{ info: ProjectInfo; studioConfigExists: boolean; setupRequired?: boolean }>('/api/project'),
+  getConfig: () => request<ConfigResponse & { exists: boolean }>('/api/config'),
+  previewConfig: (body: ConfigPreviewRequest) =>
+    request<ConfigPreviewResponse>('/api/config/preview', { method: 'POST', body: JSON.stringify(body) }),
+  applyConfig: (body: ConfigApplyRequest) =>
+    request<ConfigApplyResponse>('/api/config/apply', { method: 'POST', body: JSON.stringify(body) }),
+  injectPreview: () => request<InjectPreviewResponse>('/api/inject/preview'),
+  getPages: () => request<{ pages: PageNode[]; srcDir: string }>('/api/pages'),
+  listBackups: () => request<{ records: unknown[] }>('/api/backup/list'),
+  restoreBackup: (id: string) =>
+    request<{ ok: boolean; files: string[] }>('/api/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify({ id })
+    }),
+  // ---- Phase 2 ----
+  listFiles: () => request<{ tree: import('../../shared/types').FileNode[] }>('/api/files'),
+  createFile: (body: FileCreateRequest) =>
+    request<{ ok: boolean }>('/api/files/create', { method: 'POST', body: JSON.stringify(body) }),
+  renameFile: (body: FileRenameRequest) =>
+    request<{ ok: boolean; linksFixed: number }>('/api/files/rename', { method: 'POST', body: JSON.stringify(body) }),
+  deleteFile: (relPath: string) =>
+    request<{ ok: boolean }>('/api/files/delete', { method: 'POST', body: JSON.stringify({ relPath }) }),
+  writeRawFile: (relPath: string, content: string, baseHash?: string) =>
+    request<{ hash: string }>('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ relPath, content, baseHash })
+    }),
+  readMarkdown: (relPath: string) =>
+    request<MarkdownReadResponse>(`/api/markdown?path=${encodeURIComponent(relPath)}`),
+  saveMarkdown: (body: MarkdownSaveRequest) =>
+    request<MarkdownSaveResponse>('/api/markdown/save', { method: 'POST', body: JSON.stringify(body) }),
+  listPosts: () => request<{ posts: PostSummary[] }>('/api/posts'),
+  createPost: (body: PostCreateRequest) =>
+    request<PostCreateResponse>('/api/posts/create', { method: 'POST', body: JSON.stringify(body) }),
+  // ---- 栏目管理 ----
+  listColumns: () => request<ColumnListResponse>('/api/columns'),
+  createColumn: (body: ColumnCreateRequest) =>
+    request<ColumnCreateResponse>('/api/columns/create', { method: 'POST', body: JSON.stringify(body) }),
+  deleteColumn: (dir: string) =>
+    request<{ ok: boolean }>('/api/columns/delete', { method: 'POST', body: JSON.stringify({ dir }) }),
+  uploadImage: (body: UploadRequest) =>
+    request<UploadResponse>('/api/upload', { method: 'POST', body: JSON.stringify(body) }),
+  listImages: () => request<ImageListResponse>('/api/images'),
+  deleteImage: (body: ImageDeleteRequest) =>
+    request<{ ok: boolean }>('/api/images/delete', { method: 'POST', body: JSON.stringify(body) }),
+  /** 画廊缩略图地址（走 studio 服务原始端点，限制在 public/ 内） */
+  imageUrl: (path: string) => `/api/images/raw?path=${encodeURIComponent(path)}`,
+  generateSidebar: (body: SidebarGenerateRequest) =>
+    request<SidebarGenerateResponse>('/api/sidebar/generate', { method: 'POST', body: JSON.stringify(body) }),
+  scanLinks: () => request<LinkScanResponse>('/api/links/scan', { method: 'POST', body: JSON.stringify({}) }),
+  previewStart: () => request<PreviewStatusResponse>('/api/preview/start', { method: 'POST', body: JSON.stringify({}) }),
+  previewStop: () => request<PreviewStatusResponse>('/api/preview/stop', { method: 'POST', body: JSON.stringify({}) }),
+  previewStatus: () => request<PreviewStatusResponse>('/api/preview/status'),
+  // ---- Phase 3 ----
+  buildStart: () => request<BuildStatusResponse>('/api/build/start', { method: 'POST', body: JSON.stringify({}) }),
+  buildStatus: () => request<BuildStatusResponse>('/api/build/status'),
+  buildZip: () => request<{ ok: boolean; zipPath: string }>('/api/build/zip', { method: 'POST', body: JSON.stringify({}) }),
+  diagnosticsScan: () => request<DiagnosticReport>('/api/diagnostics/scan', { method: 'POST', body: JSON.stringify({}) }),
+  diagnosticsFix: (items: DiagnosticItem[]) =>
+    request<DiagnosticsFixResponse>('/api/diagnostics/fix', { method: 'POST', body: JSON.stringify({ items }) }),
+  deployPreview: (platform: DeployPlatform) =>
+    request<DeployPreviewResponse>('/api/deploy/preview', { method: 'POST', body: JSON.stringify({ platform }) }),
+  deployApply: (platform: DeployPlatform) =>
+    request<DeployApplyResponse>('/api/deploy/apply', { method: 'POST', body: JSON.stringify({ platform }) }),
+  // ---- 栏目发布 ----
+  publishCheck: (relPath: string) =>
+    request<PublishCheckResponse>('/api/publish/check', { method: 'POST', body: JSON.stringify({ relPath }) }),
+  publishPreview: (body: PublishPreviewRequest) =>
+    request<PublishPreviewResponse>('/api/publish/preview', { method: 'POST', body: JSON.stringify(body) }),
+  publishApply: (body: PublishApplyRequest) =>
+    request<PublishApplyResponse>('/api/publish/apply', { method: 'POST', body: JSON.stringify(body) }),
+  // ---- 托管模式 ----
+  managedPreview: () => request<ManagedPreviewResponse>('/api/managed/preview'),
+  managedEnable: (body: ManagedEnableRequest) =>
+    request<ManagedEnableResponse>('/api/managed/enable', { method: 'POST', body: JSON.stringify(body) }),
+  managedDisable: () =>
+    request<ManagedDisableResponse>('/api/managed/disable', { method: 'POST', body: JSON.stringify({}) }),
+  // ---- 初始化向导 ----
+  setupEnv: () => request<SetupEnvResponse>('/api/setup/env'),
+  setupStart: (body: SetupOptions) =>
+    request<SetupStatusResponse>('/api/setup/start', { method: 'POST', body: JSON.stringify(body) }),
+  setupStatus: () => request<SetupStatusResponse>('/api/setup/status'),
+  setupRecheck: () => request<SetupRecheckResponse>('/api/setup/recheck', { method: 'POST', body: JSON.stringify({}) })
+}
