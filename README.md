@@ -1,5 +1,8 @@
 # VitePress Studio
 
+[![npm version](https://img.shields.io/npm/v/vitepress-studio.svg)](https://www.npmjs.com/package/vitepress-studio)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 面向 VitePress 的本地可视化管理后台：配置、导航、侧边栏、内容、首页、媒体、构建与部署，全部在一个浏览器界面里完成。
 
 VitePress Studio 以 **CLI + 本地服务** 的形式运行，不接管你的项目运行时。所有修改仍然落在原生 VitePress 文件系统里，随时可以停用工具、回到手写配置。
