@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import matter from 'gray-matter'
 import { extractTitle, toRoute } from './pages.js'
-import { sha1 } from './files.js'
+import { sha1, stripBom } from './files.js'
 
 /**
  * 栏目化发布：目录下的 index.md 即为「栏目页」（传统 CMS 的栏目概念）。
@@ -68,7 +68,7 @@ export function scanColumnArticles(srcDirAbs: string, dirRel: string): ColumnArt
     let fmTitle: string | undefined
     let dateMs: number | null = null
     try {
-      const { data } = matter(fs.readFileSync(abs, 'utf-8'))
+      const { data } = matter(stripBom(fs.readFileSync(abs, 'utf-8')))
       draft = data.draft === true
       if (typeof data.title === 'string' && data.title.trim()) fmTitle = data.title.trim()
       dateMs = parseDateMs(data.date)

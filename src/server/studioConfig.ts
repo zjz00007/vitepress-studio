@@ -6,6 +6,13 @@ import { deepDiff } from './diff.js'
 
 export const STUDIO_CONFIG_NAME = 'studio.config.json'
 
+/** studio.config.json 允许出现的顶层键（也是「可交给 Studio 管理」的键集合） */
+export const STUDIO_CONFIG_KEYS: readonly string[] = [
+  'title', 'titleTemplate', 'description', 'lang', 'base', 'siteUrl',
+  'head', 'cleanUrls', 'ignoreDeadLinks', 'appearance', 'lastUpdated',
+  'columns', 'themeConfig'
+]
+
 /** studio.config.json 绝对路径 */
 export function studioConfigPath(vitepressDir: string): string {
   return path.join(vitepressDir, STUDIO_CONFIG_NAME)

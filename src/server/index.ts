@@ -30,11 +30,20 @@ import {
   type DetectResult
 } from './project.js'
 import { BackupManager } from './backup.js'
+import { deepDiff } from './diff.js'
+import {
+  ADOPTABLE_KEYS,
+  adoptableShadowed,
+  isJsonSafe,
+  loadConfigValues,
+  stripShadowedKeys
+} from './adopt.js'
 import {
   readStudioConfig,
   writeStudioConfig,
   studioConfigPath,
-  hashOf
+  hashOf,
+  STUDIO_CONFIG_KEYS
 } from './studioConfig.js'
 import { previewConfigDiff } from './studioConfig.js'
 import { buildInjectedContent, manualGuide, stripInjectedContent } from './inject.js'
@@ -57,7 +66,7 @@ import {
   listBlockLinks,
   hashIndexContent
 } from './column.js'
-import { ContentManager, saveUploadedImage } from './content.js'
+import { ContentManager, saveUploadedImage, type MarkdownWriteRequest } from './content.js'
 import { deleteImage, listImages, lookupImage } from './images.js'
 import { scanColumns, buildColumnIndexContent } from './columns.js'
 import { generateSidebar, mergeAddOnly, normalizeSidebar } from './autosidebar.js'
@@ -164,12 +173,27 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   })
 
   // 静态托管构建产物（开发模式下由 Vite dev server 提供，注册失败可忽略）
+  const clientRoot = fileURLToPath(new URL('../client', import.meta.url))
   try {
-    const clientRoot = fileURLToPath(new URL('../client', import.meta.url))
     if (fs.existsSync(path.join(clientRoot, 'index.html'))) {
       await app.register(fastifyStatic, { root: clientRoot, prefix: '/' })
     }
   } catch { /* dev 模式忽略 */ }
+
+  /**
+   * 可选渲染器按需加载（P4）：mermaid / katex 体积过大不进 npm 包，本地缺失时 302 到
+   * unpkg 取同版本资源——联网时功能不变，离线只影响文档里恰好含对应代码块的预览。
+   * 其余 404 保持常规 JSON 提示。
+   */
+  let vditorCdnBase: string | null | undefined
+  app.setNotFoundHandler((req, reply) => {
+    const url = (req.url ?? '/').split('?')[0]
+    if (url.startsWith('/vditor/')) {
+      if (vditorCdnBase === undefined) vditorCdnBase = readVditorCdnBase(clientRoot)
+      if (vditorCdnBase) return reply.redirect(`${vditorCdnBase}/${url.slice(1)}`, 302)
+    }
+    return reply.code(404).send({ error: `未找到: ${req.method} ${url}` })
+  })
 
   // ---- 项目信息 ----
   app.get('/api/project', async () => {
@@ -195,6 +219,10 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     if (!siteDir) return reply.code(400).send({ error: '缺少站点目录' })
     if (siteDir.includes('..') || path.isAbsolute(siteDir)) {
       return reply.code(400).send({ error: '站点目录必须是项目根内的相对路径' })
+    }
+    // 与前端表单同一套白名单：这些参数会进 shell 命令，放开会引入注入风险
+    if (siteDir !== '.' && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(siteDir)) {
+      return reply.code(400).send({ error: '站点目录只允许字母、数字、点、下划线、连字符与斜杠' })
     }
     if (!body.title || !body.title.trim()) return reply.code(400).send({ error: '缺少站点标题' })
     if (ctx.detect.info.isVitePressProject) return reply.code(400).send({ error: '当前目录已是 VitePress 项目，无需初始化' })
@@ -280,6 +308,129 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       backupId,
       injected: ctx.detect.configAbsPath ? checkInjected(ctx.detect.configAbsPath) : false,
       mode: currentMode()
+    }
+  })
+
+  // ---- 遮蔽键接管：把 config.mts 的字面量键交给 Studio 管理（首体验一键修复） ----
+  app.post('/api/shadow/preview', async (req, reply) => {
+    // 配置文件可能在服务启动后才被外部改成带遮蔽键的形态，先重扫再判断
+    ctx.detect = detectProject(opts.root)
+    const configAbs = ctx.detect.configAbsPath
+    if (!configAbs) return reply.code(400).send({ error: '未找到原生配置文件' })
+    const wanted = adoptableShadowed(ctx.detect.info.shadowedKeys ?? [])
+    if (wanted.length === 0) {
+      return reply.code(400).send({ error: '没有可交给 Studio 管理的被遮蔽字段' })
+    }
+    try {
+      const before = fs.readFileSync(configAbs, 'utf-8')
+      const values = await loadConfigValues(configAbs, wanted)
+
+      // 含函数等无法序列化的值搬过去会静默丢数据：这些键保留在原文件，单独告知用户手动处理
+      const movable = wanted.filter(
+        (k) => Object.prototype.hasOwnProperty.call(values, k) && isJsonSafe(values[k])
+      )
+      const manual = wanted.filter((k) => !movable.includes(k))
+
+      const stripped = stripShadowedKeys(before, movable)
+      if (stripped.removed.length === 0) {
+        return reply.code(400).send({
+          error: '这些字段的写法无法安全识别，已放弃自动改写，请手动把它们移到 Studio 管理的配置中',
+          manual: wanted
+        })
+      }
+
+      const disk = readStudioConfig(ctx.detect.info.vitepressDir)
+      const proposed: StudioConfig = { ...disk.config }
+      const adopted: string[] = []
+      const record = proposed as unknown as Record<string, unknown>
+      for (const k of stripped.removed) {
+        // Studio 侧已有现成值则保留 Studio 的，只用用户值补空缺
+        if (record[k] === undefined) {
+          record[k] = values[k]
+          adopted.push(k)
+        }
+      }
+      if (!isValidConfig(proposed)) {
+        return reply.code(400).send({ error: '接管后的配置结构校验未通过，请手动处理' })
+      }
+
+      // 这些键接管后以 Studio 现有值生效；若与站点当前生效值不同，站点表现会随之变化——
+      // studio.config.json 的 diff 里看不到（它本来就没变），必须单独提示
+      const valueChanges: Array<{ key: string; live: unknown; studio: unknown }> = []
+      for (const k of stripped.removed) {
+        if (deepDiff(record[k], values[k]).length > 0) {
+          valueChanges.push({ key: k, live: values[k], studio: record[k] })
+        }
+      }
+
+      return {
+        keys: stripped.removed,
+        adopted,
+        manual,
+        valueChanges,
+        diff: previewConfigDiff(ctx.detect.info.vitepressDir, proposed),
+        configRelPath: ctx.detect.info.configRelPath,
+        before,
+        after: stripped.next,
+        configHash: hashOf(before),
+        proposed
+      }
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+
+  app.post('/api/shadow/apply', async (req, reply) => {
+    const body = (req.body ?? {}) as {
+      keys?: string[]
+      after?: string
+      proposed?: StudioConfig
+      configHash?: string
+    }
+    ctx.detect = detectProject(opts.root)
+    const configAbs = ctx.detect.configAbsPath
+    if (!configAbs) return reply.code(400).send({ error: '未找到原生配置文件' })
+    if (!Array.isArray(body.keys) || body.keys.length === 0 || !body.keys.every((k) => typeof k === 'string')) {
+      return reply.code(400).send({ error: '缺少 keys' })
+    }
+    const allowed = new Set(ADOPTABLE_KEYS)
+    if (!body.keys.every((k) => allowed.has(k))) return reply.code(400).send({ error: '包含不可接管的字段' })
+    if (typeof body.after !== 'string') return reply.code(400).send({ error: '缺少 after（改写后的配置内容）' })
+    if (typeof body.configHash !== 'string') return reply.code(400).send({ error: '缺少 configHash' })
+    if (!isValidConfig(body.proposed)) return reply.code(400).send({ error: '无效的配置结构' })
+
+    const before = fs.readFileSync(configAbs, 'utf-8')
+    if (hashOf(before) !== body.configHash) {
+      return reply.code(409).send({ error: '配置文件已被外部修改，请重新预览', conflict: true })
+    }
+    // 服务端按 keys 重新推导一遍，必须与预览时展示的内容逐字一致（防止陈旧/伪造内容落盘）
+    let expected: string
+    try {
+      expected = stripShadowedKeys(before, body.keys).next
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+    if (expected !== body.after) {
+      return reply.code(400).send({ error: '配置内容与预览不一致，请重新预览' })
+    }
+
+    const vpDir = ctx.detect.info.vitepressDir
+    const disk = readStudioConfig(vpDir)
+    const filesToBackup = [configAbs]
+    if (disk.exists) filesToBackup.push(studioConfigPath(vpDir))
+    const backupId = ctx.backup.create(filesToBackup)
+
+    fs.writeFileSync(configAbs, body.after, 'utf-8')
+    const hash = writeStudioConfig(vpDir, body.proposed)
+    ctx.detect = detectProject(opts.root)
+
+    return {
+      ok: true,
+      backupId,
+      hash,
+      injected: checkInjected(configAbs),
+      mode: currentMode(),
+      shadowedKeys: ctx.detect.info.shadowedKeys
     }
   })
 
@@ -394,11 +545,26 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 
   // 原始整文件写入（源码模式），乐观锁防冲突，写入前备份
   app.post('/api/files/write', async (req, reply) => {
-    const { relPath, content, baseHash } = (req.body ?? {}) as { relPath?: string; content?: string; baseHash?: string }
+    const { relPath, content, baseHash, force } = (req.body ?? {}) as {
+      relPath?: string
+      content?: string
+      baseHash?: string
+      force?: boolean
+    }
     try {
       if (!relPath || typeof content !== 'string') return reply.code(400).send({ error: '参数不完整' })
-      ctx.backup.create([ctx.files.resolveWritable(relPath)])
-      const hash = ctx.files.writeFile(relPath, content, baseHash)
+      if (baseHash !== undefined && typeof baseHash !== 'string') {
+        return reply.code(400).send({ error: 'baseHash 必须是字符串' })
+      }
+      const abs = ctx.files.resolveWritable(relPath)
+      if (!fs.existsSync(abs)) return reply.code(404).send({ error: '文件不存在: ' + relPath })
+      if (!baseHash && force !== true) {
+        return reply.code(400).send({
+          error: '缺少 baseHash（乐观锁）：请先读取文件拿到 hash 再写入；确实要覆盖外部修改时请显式传 force: true'
+        })
+      }
+      ctx.backup.create([abs])
+      const hash = ctx.files.writeFile(relPath, content, force === true ? undefined : baseHash)
       if (hash === null) return reply.code(409).send({ error: '文件已被外部修改，请先重新加载' })
       ctx.content.markPostPathChanged(relPath, 'change')
       return { hash }
@@ -528,13 +694,47 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     }
   })
 
+  // Markdown 保存：参数显式校验（不再静默忽略未知参数名）+ 默认强制乐观锁
   app.post('/api/markdown/save', async (req, reply) => {
-    const body = req.body as MarkdownSaveRequest
+    const body = (req.body ?? {}) as MarkdownSaveRequest & { content?: unknown; force?: unknown }
     try {
-      if (!body?.relPath) return reply.code(400).send({ error: '缺少 relPath' })
+      if (!body.relPath || typeof body.relPath !== 'string') {
+        return reply.code(400).send({ error: '缺少 relPath' })
+      }
+      // 未知参数名必须报错：否则 content 会被当没传、乐观锁被静默跳过，造成「保存成功但没保存」
+      if (body.content !== undefined && body.body === undefined) {
+        return reply.code(400).send({ error: '参数名应为 body（Markdown 正文），而非 content' })
+      }
+      if (body.body === undefined && body.frontmatter === undefined) {
+        return reply.code(400).send({ error: '缺少 body 或 frontmatter（至少提供一项）' })
+      }
+      if (body.body !== undefined && typeof body.body !== 'string') {
+        return reply.code(400).send({ error: 'body 必须是字符串' })
+      }
+      if (
+        body.frontmatter !== undefined &&
+        (typeof body.frontmatter !== 'object' || body.frontmatter === null || Array.isArray(body.frontmatter))
+      ) {
+        return reply.code(400).send({ error: 'frontmatter 必须是对象' })
+      }
+      if (body.baseHash !== undefined && typeof body.baseHash !== 'string') {
+        return reply.code(400).send({ error: 'baseHash 必须是字符串' })
+      }
+      const force = body.force === true
+      if (!body.baseHash && !force) {
+        return reply.code(400).send({
+          error: '缺少 baseHash（乐观锁）：请先读取文件拿到 hash 再保存；确实要覆盖外部修改时请显式传 force: true'
+        })
+      }
+      const abs = ctx.files.resolveWritable(body.relPath)
+      if (!fs.existsSync(abs)) return reply.code(404).send({ error: '文件不存在: ' + body.relPath })
       // 写入前自动备份
-      ctx.backup.create([ctx.files.resolveWritable(body.relPath)])
-      const hash = ctx.content.write(body)
+      ctx.backup.create([abs])
+      const writeReq: MarkdownWriteRequest = { relPath: body.relPath }
+      if (body.body !== undefined) writeReq.body = body.body
+      if (body.frontmatter !== undefined) writeReq.frontmatter = body.frontmatter
+      if (!force && body.baseHash !== undefined) writeReq.baseHash = body.baseHash
+      const hash = ctx.content.write(writeReq)
       if (hash === null) {
         return reply.code(409).send({ error: '文件已被外部修改（IDE 或其他进程），请先重新加载对比' })
       }
@@ -847,14 +1047,18 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   // ---- 配置导出 / 导入 ----
   // （配置导入导出已移除：studio.config.json 本身即唯一配置源，可直接手工复制备份）
 
-  app.post('/api/deploy/preview', async (req, reply) => {
-    const { platform } = (req.body ?? {}) as { platform?: DeployPlatform }
+  const deployPreview = (platform: DeployPlatform | undefined, reply: FastifyReply): unknown => {
     if (!['github-pages', 'vercel', 'netlify'].includes(platform ?? '')) {
       return reply.code(400).send({ error: '未知部署平台' })
     }
     const disk = readStudioConfig(ctx.detect.info.vitepressDir)
-    const target = buildDeployConfig(ctx.detect.info.root, ctx.detect.info.srcDir, disk.config.base ?? '/', platform!)
-    return target
+    return buildDeployConfig(ctx.detect.info.root, ctx.detect.info.srcDir, disk.config.base ?? '/', platform!)
+  }
+  // POST 为写入型语义的既有入口；GET 版本便于预览/调试时直接在浏览器打开
+  app.post('/api/deploy/preview', async (req, reply) => deployPreview((req.body as { platform?: DeployPlatform })?.platform, reply))
+  app.get('/api/deploy/preview', async (req, reply) => {
+    const q = (req.query ?? {}) as { platform?: string }
+    return deployPreview(q.platform as DeployPlatform, reply)
   })
 
   app.post('/api/deploy/apply', async (req, reply) => {
@@ -903,13 +1107,22 @@ function countFiles(node: { type: string; children?: Array<{ type: string; child
 }
 
 /** 基本结构校验：顶层仅允许已知字段 */
+/**
+ * 读取随包分发的 vditor 版本，拼出可选渲染器（mermaid / katex）的 CDN 回退地址。
+ * copy-vditor.mjs 拷贝资源时写入 vditor/VERSION，版本号与打包时的 devDependencies 一致。
+ */
+function readVditorCdnBase(clientRoot: string): string | null {
+  try {
+    const v = fs.readFileSync(path.join(clientRoot, 'vditor', 'VERSION'), 'utf-8').trim()
+    return /^[\w.-]+$/.test(v) ? `https://unpkg.com/vditor@${v}` : null
+  } catch {
+    return null
+  }
+}
+
 function isValidConfig(c: unknown): c is StudioConfig {
   if (typeof c !== 'object' || c === null || Array.isArray(c)) return false
-  const allowed = [
-    'title', 'titleTemplate', 'description', 'lang', 'base', 'siteUrl',
-    'head', 'cleanUrls', 'ignoreDeadLinks', 'appearance', 'lastUpdated',
-    'columns', 'themeConfig'
-  ]
+  const allowed = STUDIO_CONFIG_KEYS
   const obj = c as Record<string, unknown>
   if (!Object.keys(obj).every((k) => allowed.includes(k))) return false
 

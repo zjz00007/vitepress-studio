@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import matter from 'gray-matter'
+import { stripBom } from './files.js'
 import type { StudioConfig } from '../shared/types.js'
 import { findBrokenLinks } from './links.js'
 import { isPathInside } from './pathUtils.js'
@@ -43,7 +44,7 @@ export function diagnoseProject(srcDirAbs: string, config: StudioConfig): Diagno
     if (!isIndex) pageCount++
     let data: Record<string, unknown>
     try {
-      data = matter(fs.readFileSync(file, 'utf-8')).data as Record<string, unknown>
+      data = matter(stripBom(fs.readFileSync(file, 'utf-8'))).data as Record<string, unknown>
     } catch (e) {
       items.push({
         severity: 'error',

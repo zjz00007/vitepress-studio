@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import matter from 'gray-matter'
+import { stripBom } from './files.js'
 import type { PageNode } from '../shared/types.js'
 
 /** 扫描文档目录生成页面树（供内部页面选择器使用） */
@@ -50,7 +51,7 @@ export function toRoute(srcDirAbs: string, fileAbs: string): string {
 /** 标题提取：Frontmatter title -> 一级标题 -> 文件名 */
 export function extractTitle(fileAbs: string): string {
   try {
-    const raw = fs.readFileSync(fileAbs, 'utf-8')
+    const raw = stripBom(fs.readFileSync(fileAbs, 'utf-8'))
     const { data, content } = matter(raw)
     if (typeof data.title === 'string' && data.title.trim()) return data.title.trim()
     const h1 = /^#\s+(.+)$/m.exec(content)

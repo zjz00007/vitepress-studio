@@ -385,7 +385,10 @@ export interface MarkdownSaveRequest {
   relPath: string
   body?: string
   frontmatter?: Record<string, unknown>
+  /** 乐观锁基线 hash（保存前读到的内容 hash）；与 force 二选一 */
   baseHash?: string
+  /** 显式跳过乐观锁强制覆盖（仅在确认外部改动不需要保留时使用） */
+  force?: boolean
 }
 
 export interface MarkdownSaveResponse {
@@ -614,6 +617,52 @@ export interface ManagedDisableResponse {
   ok: boolean
   removed: string | null
   backupId: string | null
+}
+
+// ---------- 遮蔽键接管（把 config.mts 的字面量键交给 Studio 管理） ----------
+
+export interface ShadowPreviewResponse {
+  /** 将从配置文件中移除的顶层字面量键 */
+  keys: string[]
+  /** 其中会写入 studio.config.json 的键（Studio 已有值的不覆盖） */
+  adopted: string[]
+  /** 值含函数等无法序列化内容、保留在原文件需手动处理的键 */
+  manual: string[]
+  /**
+   * 接管后会以 Studio 现有值生效、且与站点当前生效值不同的键。
+   * studio.config.json 的 diff 里看不到这些（它本来就没变），必须单独提示。
+   */
+  valueChanges: Array<{ key: string; live: unknown; studio: unknown }>
+  /** studio.config.json 的变更 diff */
+  diff: DiffEntry[]
+  /** 原生配置文件相对项目根的路径 */
+  configRelPath: string
+  /** 配置文件改写前内容 */
+  before: string
+  /** 配置文件改写后内容（写入前会逐字校验） */
+  after: string
+  /** 配置文件当前内容 hash（乐观锁） */
+  configHash: string
+  /** 接管后的 studio.config.json 完整内容 */
+  proposed: StudioConfig
+}
+
+export interface ShadowApplyRequest {
+  keys: string[]
+  after: string
+  proposed: StudioConfig
+  configHash: string
+}
+
+export interface ShadowApplyResponse {
+  ok: boolean
+  backupId: string
+  /** 写入后的 studio.config.json hash */
+  hash: string
+  injected: boolean
+  mode: StudioAttachMode
+  /** 接管后的剩余遮蔽键 */
+  shadowedKeys: string[]
 }
 
 // ---------- 初始化向导 ----------

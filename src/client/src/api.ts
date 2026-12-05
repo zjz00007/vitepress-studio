@@ -42,6 +42,9 @@ import type {
   ManagedEnableRequest,
   ManagedEnableResponse,
   ManagedDisableResponse,
+  ShadowPreviewResponse,
+  ShadowApplyRequest,
+  ShadowApplyResponse,
   SetupEnvResponse,
   SetupOptions,
   SetupStatusResponse,
@@ -156,6 +159,11 @@ export const api = {
     request<ManagedEnableResponse>('/api/managed/enable', { method: 'POST', body: JSON.stringify(body) }),
   managedDisable: () =>
     request<ManagedDisableResponse>('/api/managed/disable', { method: 'POST', body: JSON.stringify({}) }),
+  // ---- 遮蔽键接管 ----
+  shadowPreview: () =>
+    request<ShadowPreviewResponse>('/api/shadow/preview', { method: 'POST', body: JSON.stringify({}) }),
+  shadowApply: (body: ShadowApplyRequest) =>
+    request<ShadowApplyResponse>('/api/shadow/apply', { method: 'POST', body: JSON.stringify(body) }),
   // ---- 初始化向导 ----
   setupEnv: () => request<SetupEnvResponse>('/api/setup/env'),
   setupStart: (body: SetupOptions) =>

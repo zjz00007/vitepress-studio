@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { spawnSafe } from './shell.js'
 
 export interface PreviewStatus {
   running: boolean
@@ -48,12 +49,19 @@ export class PreviewScheduler {
     this.startedAt = new Date().toISOString()
 
     const { command, args } = this.pickCommand()
-    const child = spawn(command, args, {
-      cwd: this.root,
-      env: { ...process.env },
-      windowsHide: true,
-      shell: false
-    })
+    let child: ChildProcess
+    try {
+      // spawnSafe：Windows 的 npx.cmd 会自动经 shell（此前固定 shell:false 会直接抛 EINVAL）
+      child = spawnSafe(command, args, {
+        cwd: this.root,
+        env: { ...process.env },
+        windowsHide: true
+      })
+    } catch (e) {
+      this.logs.push(`预览进程启动失败: ${(e as Error).message}`)
+      this.startedAt = null
+      return this.status()
+    }
     this.child = child
 
     const append = (chunk: Buffer): void => {
@@ -123,7 +131,7 @@ export class PreviewScheduler {
       }
       throw new Error('local vitepress bin not found')
     } catch {
-      // 回退 npx（Windows 需 npx.cmd，且 spawn .cmd 必须 shell:true）
+      // 回退 npx（Windows 需 npx.cmd，由 spawnSafe 决定是否经 shell 执行）
       const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
       return {
         command: npx,

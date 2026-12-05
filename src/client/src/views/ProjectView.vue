@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NAlert, NButton, NCode, NModal, createDiscreteApi } from 'naive-ui'
-import { api } from '../api'
+import { NAlert, NButton, NCode, NCollapse, NCollapseItem, NModal, createDiscreteApi } from 'naive-ui'
+import { api, ApiError } from '../api'
 import { loadAll, navigate, useStudio } from '../store'
 import { columnOptions } from '../lib/columns'
-import type { ManagedPreviewResponse } from '../../../shared/types'
+import type { DiffEntry, ManagedPreviewResponse, ShadowPreviewResponse } from '../../../shared/types'
 
 const studio = useStudio()
 const { message, dialog } = createDiscreteApi(['message', 'dialog'])
@@ -129,6 +129,64 @@ function exitManaged(): void {
     }
   })
 }
+
+// ---------- 遮蔽键接管：把 config.mts 的字面量键交给 Studio 管理 ----------
+const showShadowModal = ref(false)
+const shadowPreview = ref<ShadowPreviewResponse | null>(null)
+const shadowBusy = ref(false)
+
+async function openShadowFlow(): Promise<void> {
+  shadowBusy.value = true
+  try {
+    shadowPreview.value = await api.shadowPreview()
+    showShadowModal.value = true
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    shadowBusy.value = false
+  }
+}
+
+async function confirmShadowApply(): Promise<void> {
+  const p = shadowPreview.value
+  if (!p) return
+  shadowBusy.value = true
+  try {
+    const res = await api.shadowApply({
+      keys: p.keys,
+      after: p.after,
+      proposed: p.proposed,
+      configHash: p.configHash
+    })
+    message.success(`已接管 ${p.keys.length} 个字段并写入 studio.config.json（备份 ${res.backupId}）`)
+    showShadowModal.value = false
+    shadowPreview.value = null
+    await loadAll()
+  } catch (e) {
+    message.error((e as Error).message)
+    // 预览已过期（配置文件被外部改动），关掉让用户重新预览
+    if (e instanceof ApiError && e.status === 409) showShadowModal.value = false
+  } finally {
+    shadowBusy.value = false
+  }
+}
+
+function diffLabel(d: DiffEntry): string {
+  if (d.type === 'add') return '新增'
+  if (d.type === 'remove') return '删除'
+  return '变更'
+}
+
+function diffValue(v: unknown): string {
+  if (v === undefined) return '（无）'
+  if (typeof v === 'string') return v
+  try {
+    const s = JSON.stringify(v)
+    return s.length > 120 ? s.slice(0, 120) + '…' : s
+  } catch {
+    return String(v)
+  }
+}
 </script>
 
 <template>
@@ -136,9 +194,66 @@ function exitManaged(): void {
     <NAlert v-if="studio.project && studio.project.shadowedKeys.length > 0" type="warning" title="配置被 config.mts 遮蔽" style="margin-bottom: 16px">
       <div style="font-size: 13px; line-height: 1.7">
         {{ studio.project.configRelPath }} 中仍存在字面量配置（{{ studio.project.shadowedKeys.join('、') }}），
-        会整体覆盖 Studio 的可视化配置。请手动删除这些字段，交给 Studio 管理。
+        会整体覆盖 Studio 的可视化配置——在 Studio 里改了不会生效。
+      </div>
+      <div style="margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+        <NButton size="small" type="primary" :loading="shadowBusy" @click="openShadowFlow">
+          把这些字段交给 Studio 管理
+        </NButton>
+        <span style="font-size: 12px; color: var(--text3)">一键迁移：展示 diff 并自动备份，可随时回滚</span>
       </div>
     </NAlert>
+
+    <NModal v-model:show="showShadowModal" preset="card" title="把这些字段交给 Studio 管理" style="width: 760px">
+      <template v-if="shadowPreview">
+        <NAlert type="info" style="margin-bottom: 12px">
+          将从 <b>{{ shadowPreview.configRelPath }}</b> 中移除字面量字段
+          <b>{{ shadowPreview.keys.join('、') }}</b>，它们的当前值会并入
+          <b>studio.config.json</b>（Studio 侧已有现成值的字段保留 Studio 的值）。
+          移除后 Studio 的可视化配置即可真正生效；写入前自动备份，可在「备份回滚」恢复。
+        </NAlert>
+        <NAlert v-if="shadowPreview.manual.length > 0" type="warning" style="margin-bottom: 12px">
+          以下字段的值包含函数等无法序列化的内容，会保留在 {{ shadowPreview.configRelPath }}，需手动处理：
+          {{ shadowPreview.manual.join('、') }}
+        </NAlert>
+        <NAlert v-if="shadowPreview.valueChanges.length > 0" type="warning" style="margin-bottom: 12px">
+          以下字段接管后将以 Studio 的现有值生效（Studio 侧已有现成值则保留），站点当前表现会随之变化：
+          <div v-for="c in shadowPreview.valueChanges" :key="c.key" style="margin-top: 4px">
+            <b>{{ c.key }}</b>：站点当前「{{ diffValue(c.live) }}」→ 接管后「{{ diffValue(c.studio) }}」
+          </div>
+          <div style="margin-top: 6px; font-size: 12px">若想沿用站点当前值，请先在 Studio 里改成同样内容再接管。</div>
+        </NAlert>
+
+        <div class="card-sub" style="margin-bottom: 6px">studio.config.json 变更</div>
+        <div v-if="shadowPreview.diff.length === 0" style="font-size: 13px; color: var(--text3); margin-bottom: 12px">
+          无变更（这些字段 Studio 侧已存在现成值，将以 Studio 的值生效）
+        </div>
+        <div v-else class="shadow-diff">
+          <div v-for="d in shadowPreview.diff" :key="d.path" class="shadow-diff-row">
+            <span class="tag" :class="d.type === 'add' ? 'green' : d.type === 'remove' ? 'red' : ''">{{ diffLabel(d) }}</span>
+            <span class="mono shadow-diff-path">{{ d.path }}</span>
+            <span class="shadow-diff-val">{{ diffValue(d.before) }}</span>
+            <span>→</span>
+            <span class="shadow-diff-val">{{ diffValue(d.after) }}</span>
+          </div>
+        </div>
+
+        <NCollapse style="margin-top: 12px">
+          <NCollapseItem title="查看改写后的配置文件" name="file">
+            <NCode :code="shadowPreview.after" language="ts" word-wrap show-line-numbers />
+          </NCollapseItem>
+        </NCollapse>
+      </template>
+
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 8px">
+          <NButton :disabled="shadowBusy || !shadowPreview" @click="showShadowModal = false">取消</NButton>
+          <NButton type="primary" :loading="shadowBusy" :disabled="!shadowPreview" @click="confirmShadowApply">
+            确认并写入
+          </NButton>
+        </div>
+      </template>
+    </NModal>
 
     <!-- 统计卡 -->
     <div class="grid g4">
@@ -263,3 +378,29 @@ function exitManaged(): void {
     </NModal>
   </div>
 </template>
+
+<style scoped>
+.shadow-diff {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.shadow-diff-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.shadow-diff-path {
+  color: var(--text2);
+  min-width: 140px;
+}
+.shadow-diff-val {
+  color: var(--text3);
+  word-break: break-all;
+}
+</style>

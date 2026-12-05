@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { spawnSafe } from './shell.js'
 import type {
   PackageManagerInfo,
   SetupEnvResponse,
@@ -76,11 +77,14 @@ export class SetupRunner {
 
   private probeVersion(cmd: string): Promise<string | null> {
     return new Promise((resolve) => {
-      const child = spawn(cmd, ['--version'], {
-        cwd: this.root,
-        shell: true,
-        windowsHide: true
-      })
+      let child: ChildProcess
+      try {
+        // Windows 上 npm/pnpm 等是 .cmd，必须经 shell；用单字符串形式避免 DEP0190
+        child = spawnSafe(cmd, ['--version'], { cwd: this.root, windowsHide: true })
+      } catch {
+        resolve(null)
+        return
+      }
       let out = ''
       child.stdout?.on('data', (c: Buffer) => (out += c.toString()))
       child.stderr?.on('data', (c: Buffer) => (out += c.toString()))
@@ -123,16 +127,17 @@ export class SetupRunner {
   }
 
   /** 执行一条命令：日志记录原文，合并 stdout/stderr，返回退出码（-1 = 启动失败/超时） */
-  private exec(cmd: string, args: string[], display: string, timeout: number, stdinData?: string, useShell = true): Promise<number> {
+  private exec(cmd: string, args: string[], display: string, timeout: number, stdinData?: string): Promise<number> {
     this.commands.push(display)
     this.pushLog(`$ ${display}`)
     return new Promise((resolve) => {
       let child: ChildProcess
       try {
-        child = spawn(cmd, args, {
+        // spawnSafe：Windows 的 npm/npx 等 .cmd 必须经 shell，此时用单字符串拼接
+        // （规避 DEP0190「args + shell:true」弃用警告）；node 直调则保持 args 数组 +
+        // shell:false，避免带空格的可执行路径被 cmd 截断。
+        child = spawnSafe(cmd, args, {
           cwd: this.root,
-          // 直接调用 node 可执行文件时必须 shell:false（路径含空格会被 cmd 截断）
-          shell: useShell,
           windowsHide: true,
           env: { ...process.env }
         })
@@ -179,10 +184,14 @@ export class SetupRunner {
     try {
       fs.mkdirSync(this.root, { recursive: true })
       const pm = opts.packageManager
+      const siteDir = (opts.siteDir || '.').replace(/^\.?\/+/, '').replace(/\/+$/, '') || '.'
+      // 本次是否由向导新建了 package.json（决定能否清理 npm init -y 的噪音字段）
+      let createdPkg = false
 
       // 1. package.json
       this.phase = 'init-pkg'
       if (!fs.existsSync(path.join(this.root, 'package.json'))) {
+        createdPkg = true
         const code = await this.exec(pm, ['init', '-y'], `${pm} init -y`, PKG_INIT_TIMEOUT)
         if (!fs.existsSync(path.join(this.root, 'package.json'))) {
           // 兜底：直接写最小 package.json（内容等价于 init -y 的核心字段）
@@ -212,7 +221,6 @@ export class SetupRunner {
 
       // 3. 官方脚手架：vitepress init <siteDir>，stdin 按表单应答
       this.phase = 'scaffolding'
-      const siteDir = (opts.siteDir || '.').replace(/^\.?\/+/, '').replace(/\/+$/, '') || '.'
       const initArgs = ['init']
       if (siteDir !== '.') initArgs.push(siteDir)
       const binJs = this.resolveVitepressBin()
@@ -221,7 +229,7 @@ export class SetupRunner {
         : 'npx vitepress init'
       const answers = this.buildInitAnswers(opts)
       if (binJs) {
-        await this.exec(process.execPath, [binJs, ...initArgs], display, INIT_TIMEOUT, answers, false)
+        await this.exec(process.execPath, [binJs, ...initArgs], display, INIT_TIMEOUT, answers)
       } else {
         await this.exec('npx', ['vitepress', ...initArgs], display, INIT_TIMEOUT, answers)
       }
@@ -241,6 +249,9 @@ export class SetupRunner {
           return
         }
       }
+
+      // 5. 收尾 package.json：清理 npm init -y 噪音、补齐 docs:* 脚本
+      this.finalizePackageJson(siteDir, createdPkg)
 
       this.phase = 'done'
       this.result = true
@@ -283,6 +294,69 @@ export class SetupRunner {
       `${down.repeat(themeIndex)}\n` +
       `${opts.useTs ? 'y' : 'n'}\n` +
       `${opts.injectScripts ? 'y' : 'n'}\n`
+    )
+  }
+
+  /**
+   * 收尾 package.json（清噪音 + 补官方脚本）。
+   *
+   * - 向导新建（`npm init -y`）的文件：删掉 `main` / `keywords` / 占位 `test` 脚本，
+   *   `license` 从 ISC 改为 MIT，并标 `private: true` 防误发布。
+   * - 任何情况：补齐 `docs:dev` / `docs:build` / `docs:preview`（已存在的不覆盖）。
+   * 用户自带的 package.json 只补脚本、不改其它字段。
+   */
+  private finalizePackageJson(siteDir: string, createdByWizard: boolean): void {
+    const pkgPath = path.join(this.root, 'package.json')
+    let pkg: Record<string, unknown>
+    try {
+      pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as Record<string, unknown>
+    } catch {
+      this.pushLog('package.json 无法解析，跳过脚本整理')
+      return
+    }
+
+    const dirSuffix = siteDir && siteDir !== '.' ? ` ${siteDir}` : ''
+    const scripts = { ...((pkg.scripts as Record<string, string>) ?? {}) }
+    let changed = false
+    for (const [name, cmd] of [
+      ['docs:dev', `vitepress dev${dirSuffix}`],
+      ['docs:build', `vitepress build${dirSuffix}`],
+      ['docs:preview', `vitepress preview${dirSuffix}`]
+    ] as const) {
+      if (!scripts[name]) {
+        scripts[name] = cmd
+        changed = true
+      }
+    }
+
+    if (createdByWizard) {
+      for (const key of ['main', 'keywords']) {
+        if (key in pkg) {
+          delete pkg[key]
+          changed = true
+        }
+      }
+      if (typeof scripts.test === 'string' && scripts.test.includes('no test specified')) {
+        delete scripts.test
+        changed = true
+      }
+      if (pkg.license !== 'MIT') {
+        pkg.license = 'MIT'
+        changed = true
+      }
+      if (pkg.private !== true) {
+        pkg.private = true
+        changed = true
+      }
+    }
+
+    if (!changed) return
+    pkg.scripts = scripts
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf-8')
+    this.pushLog(
+      createdByWizard
+        ? '已整理 package.json：清理 npm init -y 噪音字段，补齐 docs:dev/build/preview 脚本'
+        : '已补齐 package.json 的 docs:dev/build/preview 脚本'
     )
   }
 

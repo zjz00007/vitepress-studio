@@ -26,7 +26,7 @@ npm run build:server   # 产物 → dist/server
 npm run start          # node bin/vp-studio.mjs
 npm run dev:client     # Vite dev server（端口 5188，/api 代理到 4839）
 npm run dev:server     # tsx watch
-npm test               # 纯函数单测（lib/headSlots.ts，无 Vue 依赖）
+npm test               # 纯函数单测：lib/headSlots.ts + scripts/adopt.test.ts（无 Vue 依赖）
 npx tsc -p tsconfig.json --noEmit   # 前端类型检查（.vue 不在检查范围内）
 
 # 对 demo 项目启动（必须 build 后运行）
@@ -59,6 +59,8 @@ vitepress-studio/
     │   ├── studioConfig.ts        # studio.config.json 读写 + sha1 hash（乐观锁用）
     │   ├── diff.ts                # 纯对象深度 diff（点分隔路径 [i] 数组），diff 预览的数据源
     │   ├── inject.ts              # config.mts 入口注入（三种保守形态，复杂写法拒绝并给手动指引）+ stripInjectedContent 还原
+    │   ├── adopt.ts               # ★ 遮蔽字段接管：mini JS scanner 剥离被遮蔽的顶层字面量键 + import() 读取键值（JSON 导入属性重试）
+    │   ├── shell.ts               # 安全子进程封装：needsShell/quoteForShell/toShellCommand/spawnSafe（Windows .cmd + 参数转义）
 │   ├── managed.ts             # ★ 托管模式：生成/检测/删除 .vitepress/config/index.<ext> 包装配置（遮蔽用户配置，零文件修改）
 │   ├── setup.ts               # ★ SetupRunner：初始化向导（环境自检 → 官方 npm add -D vitepress → npx vitepress init，stdin 应答失败时降级复制官方 template 目录）
     │   ├── backup.ts              # BackupManager：时间戳备份/列表/回滚，支持目录与多文件唯一存储，保留 20 次
@@ -136,6 +138,10 @@ ContentView 打开文件 → GET /api/markdown?path=xxx（返回 body/frontmatte
 
 每个文件独立乐观锁，与全局配置的 baseHash 互不干扰。
 
+- 入口先做显式参数校验：缺 `relPath`、缺 `body`/`frontmatter`、把参数名写成 `content` → **400**（不再静默按原内容重写）；文件不存在 → **404**。
+- **`baseHash` 默认强制**（`/api/markdown/save` 与 `/api/files/write` 同规则）：不传 → 400，传了但过期 → 409；确实要无锁覆盖时显式传 `force: true`。
+- 读写两侧统一 `stripBom()`，避免「内容没变但 hash 变了」。
+
 ### 4.2.1 文章列表缓存（大规模文章目录）
 
 `/api/posts` 不走「每次请求全量扫描」：`ContentManager.listPosts()` 首次调用时扫描全站 md 建内存索引，之后只重读变动文件。FileSystem 仍是唯一真相源，内存索引只是读缓存。
@@ -157,9 +163,42 @@ ContentView 打开文件 → GET /api/markdown?path=xxx（返回 body/frontmatte
 
 `preview.ts` 与 `build.ts` 结构相同：
 - 优先 `createRequire(root/package.json).resolve('vitepress/package.json')` 定位本地 bin，用 `process.execPath` 直调（无 shell 开销）
-- 失败回退 `npx.cmd`（**Windows spawn .cmd 必须 shell:true**）
+- 失败回退 `npx.cmd`——`.cmd` 入口必须 `shell:true`，但**参数必须先转义**：统一走 `shell.ts` 的 `spawnSafe()`，不再手写 `shell:false + npx.cmd`（Windows 下会同步抛 `EINVAL`）
 - **合并捕获 stdout + stderr**（VitePress 正常输出写 stderr），**成败只看退出码**，绝不解析输出关键词
 - Windows 杀进程树用 `taskkill /pid <pid> /T /F`（dev 服务必须，否则留孤儿进程）
+
+`setup.ts` 的向导子进程同样走 `spawnSafe()`，`siteDir` 另有白名单正则 `/^[A-Za-z0-9][A-Za-z0-9._/-]*$/`，避免拼接 shell 触发 `DEP0190`。
+
+### 4.5 遮蔽字段接管（shadow takeover）
+
+**问题**：`...studioConfig` 展开在前、手写字面量在后时，用户配置整体胜出——Studio 里改站点标题站点却不变，而 UI 只有黄色警告没有处理入口。
+
+**流程**（`src/server/adopt.ts` + `index.ts` 的 `/api/shadow/*`）：
+
+```
+GET /api/project 实时重扫 → info.shadowedKeys（不在 detect.shadowedKeys 上）
+→ 前端警告条点「接管」→ POST /api/shadow/preview
+   服务端先 ctx.detect = detectProject(opts.root)（配置可能在启动后才被外部改）
+   ① findConfigObject 定位目标对象（export default / module.exports 后第一个 `{`，否则最后一个顶层对象）
+   ② mini JS scanner（tokenize + 括号深度）剥离目标对象内的顶层字面量键，
+      只接管 STUDIO_CONFIG_KEYS ∩ STUDIO_MANAGED_KEYS（locales 等不在内）
+   ③ import() 带 cache-bust 读取键值，算出 proposed（Studio 侧已有现成值则保留，只补空缺）
+   ④ 返回 { keys, adopted, manual, diff, valueChanges, after, configHash }
+→ Modal 展示 diff + 黄条提示「接管后生效值会变」→ POST /api/shadow/apply
+   校验 configHash（409）→ 重算 after 与前端提交的逐字一致（否则 400）
+   → 备份 config.mts + studio.config.json（双文件唯一存储）→ 双写 → 重扫
+```
+
+**关键实现约束**：
+
+- **删除范围按「整段」决定换行**：相邻属性（间隔只有空白）先合并成一个 run，再统一决定是否吃前/后换行——两段各吃同一条换行会范围重叠，删出语法错误。
+- **属性前是行注释时必须保留那个换行**：否则 `})` 会挤进注释行，整个配置变成语法错误。
+- 删除后必须 `isBalanced()`（括号深度归零、字符串闭合），不通过就原样返回、绝不写盘。
+- 值不可 JSON 序列化的键（函数等，`isJsonSafe`）不删除，报为 `manual` 交用户手工处理。
+- 定位不到目标对象 / 源码括号不闭合 → 原样返回 `removed: []`。
+- `config.mts` 若 `import './x.json'`，Node 会抛 `ERR_IMPORT_ATTRIBUTE_MISSING` → `importDefault()` 失败后用同目录临时副本加 `with { type: 'json' }` 重试，读完即删。
+
+单测：`scripts/adopt.test.ts`（23 项，`npm test` 一起跑）。
 
 ## 五、REST API 一览（全部定义在 server/index.ts，按注释分组）
 
@@ -172,11 +211,12 @@ ContentView 打开文件 → GET /api/markdown?path=xxx（返回 body/frontmatte
 | 托管 | POST /api/managed/disable | 删除包装配置（先备份），config/ 目录清空后一并删除 |
 | 注入 | GET /api/inject/preview | 返回注入后完整 config.mts 内容 |
 | 注入 | — | 前端把 `injectedContent` 随 apply 提交，服务端校验含合并入口才写 |
+| 遮蔽接管 | POST /api/shadow/preview · apply | 把 `config.mts` 里遮蔽 Studio 的字面量键接管进 `studio.config.json`；preview 返回 diff/valueChanges/after/configHash，apply 校验 configHash 与 after 逐字一致，双文件备份后双写（详见 4.5） |
 | 向导 | GET /api/setup/env | Node 版本 / 包管理器 / package.json / vitepress 检测 |
 | 向导 | POST /api/setup/start · GET status | SetupRunner 执行官方命令序列（日志内存缓冲，2s 轮询）；仅未初始化时可用 |
 | 向导 | POST /api/setup/recheck | 重跑 detectProject，成功后原地重建 ServerContext（停旧子进程/监听，管理器换新，SyncWatcher 实例复用保 SSE） |
-| 文件 | GET /api/files · POST create/rename/delete/write | write 为整文件写（源码模式）；读取经 FileManager.resolve 防穿越，写入经 resolveWritable 额外拒绝 .vitepress/.studio/.git/node_modules |
-| Markdown | GET /api/markdown · POST /api/markdown/save | gray-matter 序列化保留正文；GET 额外返回 `content`（完整原文含 frontmatter，供源码模式） |
+| 文件 | GET /api/files · POST create/rename/delete/write | write 为整文件写（源码模式），强制 `baseHash`（`force: true` 豁免）；读取经 FileManager.resolve 防穿越，写入经 resolveWritable 额外拒绝 .vitepress/.studio/.git/node_modules |
+| Markdown | GET /api/markdown · POST /api/markdown/save | gray-matter 序列化保留正文；GET 额外返回 `content`（完整原文含 frontmatter，供源码模式）；save 强制 `body`/`frontmatter` 参数名与 `baseHash`（`force: true` 才豁免） |
 | 文章 | GET /api/posts · POST /api/posts/create | CMS 文章列表（排除 index.md，mtime 倒序）；创建文章（slug 缺省自动生成 post-YYYYMMDD-xxxxxx） |
 | 上传 | POST /api/upload | base64 → public/images/，重名加时间戳 |
 | 图片管理 | GET /api/images · GET /api/images/raw · POST /api/images/delete | 画廊列表/缩略图（限制 public/ 内）/删除（删除前备份，路径校验复用 lookupImage） |
@@ -186,7 +226,7 @@ ContentView 打开文件 → GET /api/markdown?path=xxx（返回 body/frontmatte
 | 诊断 | POST /api/diagnostics/scan · fix | fix 只补 title（按 h1→文件名），文件限制在 srcDir 内且写入前备份 |
 | 预览 | POST start/stop · GET status | dev 服务子进程 |
 | 构建 | POST start/zip · GET status | 统计含 byExt 占比；zip 使用纯 Node 跨平台打包 |
-| 部署 | POST deploy/preview · apply | preview 返回文件内容供确认 |
+| 部署 | GET/POST deploy/preview · POST apply | preview 返回文件内容供确认（GET 与 POST 共用 `deployPreview`） |
 | 备份 | GET /api/backup/list · POST restore | |
 | SSE | GET /api/events | text/event-stream |
 
@@ -214,7 +254,7 @@ ContentView 打开文件 → GET /api/markdown?path=xxx（返回 body/frontmatte
 4. **v-model 不能绑定复杂表达式**：`v-model:value="(x as string) ?? ''"` 会编译失败，改 `:value` + `@update:value`。
 5. **Vite 配置文件名**：vite.config.client.ts 不是默认名，命令必须 `vite --config vite.config.client.ts`（scripts 里已配置）。
 6. **`__uid` 污染**：vuedraggable 需要 item-key，条目上加了 `__uid`。任何要落盘的 config 必须经 `cleanConfig()` 剥离 `__` 前缀字段。
-7. **Windows spawn**：`.cmd` 文件必须 `shell: true`（Node ≥18 否则 EINVAL）；杀子进程树用 taskkill。
+7. **Windows spawn**：`.cmd` 文件必须 `shell: true`（Node ≥18 否则 EINVAL），但带空格的可执行路径又不能配 shell:true（见第 18 条）——统一走 `src/server/shell.ts` 的 `spawnSafe()`，由它判断是否需要 shell 并转义参数，别再手写。杀子进程树用 taskkill。
 8. **tsx watch vs dist**：`dev:server` 跑 src，`start` 跑 dist——改完服务端不 build 直接 start 会以为「没生效」。
 9. **VitePress dev 预览端口**：固定 5174（默认 5173 容易和用户自己的 dev server 冲突）。
 10. **demo-docs 的 .vitepress/cache 临时文件**：VitePress dev/build 会产生 `config.mts.timestamp-*.mjs` 等临时文件，测试后清理无妨，不是 bug。
@@ -227,6 +267,9 @@ ContentView 打开文件 → GET /api/markdown?path=xxx（返回 body/frontmatte
 17. **官方 `vitepress init` 在非 TTY 下必失败**：它用 prompts 库，stdin 是管道时抛 `ERR_TTY_INIT_FAILED`（Node 20+ 实测）。所以向导的 stdin 应答主路径在多数环境走不通，**模板兜底才是实际生效路径**——直接渲染 `node_modules/vitepress/template/`（官方 init 用的同一份模板，含 `<% if (defaultTheme) %>` lodash 语法，`renderTemplate()` 只覆盖实际用到的语法）。不要试图给子进程造伪 TTY（需要第三方 PTY 依赖，违背零依赖）。
 18. **spawn 带空格的可执行路径不能配 shell:true**：`process.execPath` 在 Windows 常是 `C:\Program Files\nodejs\node.exe`，shell:true 时 cmd 会在空格处截断报「'C:\Program' 不是内部或外部命令」。直接调 node 跑本地 vitepress bin 时必须 `shell:false`（SetupRunner.exec 的 useShell 参数）；只有 npm/npx 这类 .cmd 入口才需要 shell:true。
 19. **dev 模式 `<title>` 恒为空**：VitePress dev 是客户端渲染，SSR 只在 build 时跑。验证配置是否生效必须用 `vitepress build` 后看 `dist/index.html`（或看 `<html lang>` 等 SSR 属性），curl dev 端口拿 title 会误判「没生效」。
+20. **从源码里删属性，换行的取舍是二选一**：`adopt.ts` 删 `config.mts` 的遮蔽键时，若把「前置换行」和「本行行尾换行」都吃掉，会让上一行和下一行黏在一起；**更隐蔽的是：属性前面是 `//` 行注释时绝不能吃那个换行**，否则剩下的 `})` 会挤进注释行，整个配置变成语法错误（删完看着"还行"，一 build 才炸）。正确做法是先把间隔只有空白的相邻属性合并成一个 run，再按 run 统一决定换行，最后 `isBalanced()` 校验，不通过就不写盘。
+21. **`npm overrides` 对 `npx` 冷启动无效**：npx 装的是发布出去的 tarball，`overrides` 只影响本仓库安装。要消掉传递依赖的 deprecation 警告，必须**直接升级那个依赖本身**（如 `@fastify/static` ^11），改完 `npm pack --dry-run` 复核体积。
+22. **PowerShell 控制台会吞多字节 UTF-8**：中文旁边的换行/标点在控制台输出里可能显示成"两行黏在一起"或 `?`，**别据此判断字符串真的被改坏了**——用 `read` 工具看文件原文，或 `JSON.stringify()` 输出转义后的 `\n`。
 
 ## 八、已知限制与后置项（按规划文档约定，非 bug）
 

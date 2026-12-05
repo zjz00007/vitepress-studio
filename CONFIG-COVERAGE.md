@@ -59,6 +59,15 @@
 | `draft` | 草稿状态 |
 | 自定义字段 | 其他任意 frontmatter，支持 JSON 值 |
 
+## 遮蔽与接管（`config.mts` 里的字面量键）
+
+`studio.config.json` 通过 `...studioConfig` 展开合并时，**写在展开之后的字面量键会整体盖住 Studio 的值**。这类键由 `detectProject` 扫出为 `info.shadowedKeys`，概览页警告条可一键「接管」（见 ARCHITECTURE.md 4.5）。
+
+- **可接管**：`STUDIO_CONFIG_KEYS ∩ STUDIO_MANAGED_KEYS`——即上表「站点级」里 Studio 真正管理的那些（`title` / `description` / `lang` / `base` / `themeConfig` / `head` / `cleanUrls` 等）。
+- **不可接管**：`locales` 等只在 `STUDIO_CONFIG_KEYS` 里、不归 Studio 管的键——传进 `/api/shadow/apply` 会 400。
+- **报为 `manual` 不删**：值无法 JSON 序列化（函数、正则、类实例）的键，接管只会丢代码，因此原样保留并提示用户手工处理。
+- **合并语义（Studio 侧已有现成值则保留）**：只把 Studio 侧**空缺**的键写进 `studio.config.json`，已有值一律不动；但因为这些键的**生效值**会从 `config.mts` 的字面量变成 `studio.config.json` 的值，preview 会返回 `valueChanges`（live → studio）在弹窗里黄条提示。
+
 ## 暂未可视化
 
 这些项要么使用频率低，要么必须保留在 `config.mts`：
@@ -78,6 +87,6 @@
 
 1. `src/shared/types.ts`：增加类型（前后端唯一真相源）。
 2. `src/server/index.ts`：把新的顶层键加入 `isValidConfig` 白名单与结构校验。
-3. `src/server/project.ts`：把新的顶层键加入 `STUDIO_MANAGED_KEYS`，用于提示 `config.mts` 遮蔽。
+3. `src/server/project.ts`：把新的顶层键加入 `STUDIO_MANAGED_KEYS`，用于提示 `config.mts` 遮蔽并决定哪些键可以一键接管（同时检查 `src/server/adopt.ts` 的 `ADOPTABLE_KEYS` 覆盖关系）。
 4. 对应视图/组件：写入 `studio.config` 或页面 frontmatter，并调用 `markDirty()`。
 5. 执行 `npm run build`，再用 `node bin/vp-studio.mjs --cwd ..\demo-docs --no-open` 做冒烟验证。

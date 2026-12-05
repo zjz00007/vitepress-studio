@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import matter from 'gray-matter'
-import { FileManager, sha1 } from './files.js'
+import { FileManager, sha1, stripBom } from './files.js'
 import type { PostCreateRequest, PostSummary } from '../shared/types.js'
 
 export interface MarkdownReadResult {
@@ -51,7 +51,9 @@ export class ContentManager {
    */
   write(req: MarkdownWriteRequest): string | null {
     const abs = this.files.resolveWritable(req.relPath)
-    const current = fs.readFileSync(abs, 'utf-8')
+    // 统一去掉 BOM：否则带 BOM 的文件 hash 对不上（乐观锁误报冲突），
+    // 且 gray-matter 会把 BOM 当正文、认不出 frontmatter
+    const current = stripBom(fs.readFileSync(abs, 'utf-8'))
     if (req.baseHash && sha1(current) !== req.baseHash) return null
 
     const parsed = matter(current)
@@ -128,7 +130,7 @@ export class ContentManager {
     let description: string | undefined
     let title = base.replace(/\.(md|markdown)$/i, '')
     try {
-      const parsed = matter(fs.readFileSync(abs, 'utf-8'))
+      const parsed = matter(stripBom(fs.readFileSync(abs, 'utf-8')))
       const data = parsed.data as Record<string, unknown>
       draft = data.draft === true
       if (typeof data.description === 'string' && data.description.trim()) {

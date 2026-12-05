@@ -215,7 +215,7 @@ function findVitepressDirs(root: string): string[] {
  * requireMarker：注入模式下仅当文件确实引用了 studio.config.json 才检测；
  * 托管模式下用户配置不含该引用但同样会遮蔽，传 false 跳过该前提。
  */
-const STUDIO_MANAGED_KEYS = [
+export const STUDIO_MANAGED_KEYS = [
   'title', 'titleTemplate', 'description', 'lang', 'base', 'siteUrl',
   'head', 'cleanUrls', 'ignoreDeadLinks', 'appearance', 'lastUpdated',
   'themeConfig', 'locales'

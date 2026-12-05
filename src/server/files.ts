@@ -67,23 +67,27 @@ export class FileManager {
 
   readFile(relPath: string): { content: string; hash: string } {
     const abs = this.resolve(relPath)
-    const content = fs.readFileSync(abs, 'utf-8')
+    const content = stripBom(fs.readFileSync(abs, 'utf-8'))
     return { content, hash: sha1(content) }
   }
 
   /**
    * 写入 Markdown 文件（乐观锁：baseHash 不一致返回 null 表示冲突）。
    * 返回新 hash。
+   *
+   * BOM 处理与读取侧对齐：hash 比较和落盘都用去掉 BOM 后的内容，
+   * 否则「读到的内容没变但 hash 变了」「写回后 BOM 静默消失」两类问题会同时出现。
    */
   writeFile(relPath: string, content: string, baseHash?: string): string | null {
     const abs = this.resolveWritable(relPath)
     if (!fs.existsSync(abs)) return null
+    const next = stripBom(content)
     if (baseHash) {
-      const current = sha1(fs.readFileSync(abs, 'utf-8'))
+      const current = sha1(stripBom(fs.readFileSync(abs, 'utf-8')))
       if (current !== baseHash) return null
     }
-    fs.writeFileSync(abs, content, 'utf-8')
-    return sha1(content)
+    fs.writeFileSync(abs, next, 'utf-8')
+    return sha1(next)
   }
 
   create(relPath: string, type: 'file' | 'dir'): void {
@@ -153,6 +157,11 @@ export class FileManager {
 
 export function sha1(content: string): string {
   return crypto.createHash('sha1').update(content).digest('hex')
+}
+
+/** 去掉 UTF-8 BOM：读写两侧统一用无 BOM 内容参与 hash 与落盘 */
+export function stripBom(content: string): string {
+  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
 }
 
 function toPosix(p: string): string {

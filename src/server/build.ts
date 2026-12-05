@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { spawnSafe } from './shell.js'
 
 export interface BuildStats {
   /** HTML 页面数 */
@@ -29,7 +30,7 @@ const MAX_LOG_LINES = 400
  * 生产构建调度器。
  * - 合并捕获 stdout 与 stderr（VitePress 正常输出写入 stderr）
  * - 以退出码作为成功 / 失败的唯一判断依据
- * - Windows 回退 npx.cmd 时使用 shell:true
+ * - Windows 回退 npx.cmd 时经 shell 执行（单字符串形式，规避 DEP0190 弃用警告）
  */
 export class BuildScheduler {
   private child: ChildProcess | null = null
@@ -75,13 +76,23 @@ export class BuildScheduler {
     this.exitCode = null
     this.stats = null
 
-    const { command, args, shell } = this.pickCommand()
-    const child = spawn(command, args, {
-      cwd: this.root,
-      env: { ...process.env },
-      windowsHide: true,
-      shell
-    })
+    const { command, args } = this.pickCommand()
+    let child: ChildProcess
+    try {
+      // spawnSafe：Windows 的 npx.cmd 经 shell 执行（单字符串形式，规避 DEP0190），
+      // 本地 node 直调保持 args 数组 + shell:false
+      child = spawnSafe(command, args, {
+        cwd: this.root,
+        env: { ...process.env },
+        windowsHide: true
+      })
+    } catch (e) {
+      this.logs.push(`构建进程启动失败: ${(e as Error).message}`)
+      this.finishedAt = new Date().toISOString()
+      this.lastResult = false
+      this.exitCode = null
+      return this.status()
+    }
     this.child = child
 
     const append = (chunk: Buffer): void => {
@@ -161,19 +172,19 @@ export class BuildScheduler {
     })
   }
 
-  private pickCommand(): { command: string; args: string[]; shell: boolean } {
+  private pickCommand(): { command: string; args: string[] } {
     try {
       const req = createRequire(path.join(this.root, 'package.json'))
       const pkgJson = req.resolve('vitepress/package.json') as string
       const binJs = path.join(path.dirname(pkgJson), 'bin', 'vitepress.js')
       if (fs.existsSync(binJs)) {
-        return { command: process.execPath, args: [binJs, 'build', this.srcDir], shell: false }
+        return { command: process.execPath, args: [binJs, 'build', this.srcDir] }
       }
       throw new Error('local vitepress bin not found')
     } catch {
-      // Windows 调用 npx 需使用 npx.cmd，且 spawn .cmd 必须 shell:true
+      // 本地没装 vitepress 时回退 npx；Windows 上 npx 是 npx.cmd，由 spawnSafe 决定是否经 shell
       const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
-      return { command: npx, args: ['vitepress', 'build', this.srcDir], shell: process.platform === 'win32' }
+      return { command: npx, args: ['vitepress', 'build', this.srcDir] }
     }
   }
 
