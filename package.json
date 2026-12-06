@@ -24,7 +24,7 @@
     "node": ">=20"
   },
   "bin": {
-    "vp-studio": "./bin/vp-studio.mjs"
+    "vp-studio": "bin/vp-studio.mjs"
   },
   "files": [
     "bin",
