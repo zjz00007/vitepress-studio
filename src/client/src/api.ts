@@ -45,6 +45,10 @@ import type {
   ShadowPreviewResponse,
   ShadowApplyRequest,
   ShadowApplyResponse,
+  MigratePreviewRequest,
+  MigratePreviewResponse,
+  MigrateApplyRequest,
+  MigrateApplyResponse,
   SetupEnvResponse,
   SetupOptions,
   SetupStatusResponse,
@@ -88,6 +92,8 @@ export const api = {
     request<ConfigPreviewResponse>('/api/config/preview', { method: 'POST', body: JSON.stringify(body) }),
   applyConfig: (body: ConfigApplyRequest) =>
     request<ConfigApplyResponse>('/api/config/apply', { method: 'POST', body: JSON.stringify(body) }),
+  themeCleanup: () =>
+    request<{ ok: boolean; removed: string[] }>('/api/theme/cleanup', { method: 'POST', body: JSON.stringify({}) }),
   injectPreview: () => request<InjectPreviewResponse>('/api/inject/preview'),
   getPages: () => request<{ pages: PageNode[]; srcDir: string }>('/api/pages'),
   listBackups: () => request<{ records: unknown[] }>('/api/backup/list'),
@@ -164,6 +170,11 @@ export const api = {
     request<ShadowPreviewResponse>('/api/shadow/preview', { method: 'POST', body: JSON.stringify({}) }),
   shadowApply: (body: ShadowApplyRequest) =>
     request<ShadowApplyResponse>('/api/shadow/apply', { method: 'POST', body: JSON.stringify(body) }),
+  // ---- 迁移接管 ----
+  migratePreview: (body: MigratePreviewRequest) =>
+    request<MigratePreviewResponse>('/api/migrate/preview', { method: 'POST', body: JSON.stringify(body) }),
+  migrateApply: (body: MigrateApplyRequest) =>
+    request<MigrateApplyResponse>('/api/migrate/apply', { method: 'POST', body: JSON.stringify(body) }),
   // ---- 初始化向导 ----
   setupEnv: () => request<SetupEnvResponse>('/api/setup/env'),
   setupStart: (body: SetupOptions) =>

@@ -350,6 +350,9 @@ onUnmounted(() => offSync())
   display: flex;
   flex-direction: column;
 }
+.editor-area{
+  border-radius: 7px;
+}
 .editor-area :deep(.cm-editor) {
   flex: 1;
   min-height: 0;

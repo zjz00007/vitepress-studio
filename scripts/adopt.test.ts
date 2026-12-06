@@ -4,7 +4,14 @@
  */
 import assert from 'node:assert/strict'
 import ts from 'typescript'
-import { stripShadowedKeys, isJsonSafe, ADOPTABLE_KEYS, adoptableShadowed } from '../src/server/adopt.js'
+import {
+  stripShadowedKeys,
+  isJsonSafe,
+  ADOPTABLE_KEYS,
+  adoptableShadowed,
+  planShadowAdopt
+} from '../src/server/adopt.js'
+import type { StudioConfig } from '../src/shared/types.js'
 
 let passed = 0
 function ok(name: string, fn: () => void): void {
@@ -260,6 +267,84 @@ ok('可接管键不含 locales（Studio 暂不管理）', () => {
   assert.ok(ADOPTABLE_KEYS.includes('title'))
   assert.ok(ADOPTABLE_KEYS.includes('themeConfig'))
   assert.deepEqual(adoptableShadowed(['title', 'locales', 'nav']), ['title'])
+})
+
+console.log('[adopt] planShadowAdopt（合并语义：站点当前生效值优先）')
+
+/** 最小可用的 StudioConfig 形状（字段全可选） */
+const cfg = (o: Record<string, unknown>): StudioConfig => o as StudioConfig
+
+ok('Studio 侧没有该键：直接采用生效值', () => {
+  const p = planShadowAdopt(cfg({}), { title: 'My Site' }, ['title'])
+  assert.equal((p.proposed as Record<string, unknown>).title, 'My Site')
+  assert.deepEqual(p.adopted, ['title'])
+  assert.deepEqual(p.valueChanges, [], '没有旧值冲突')
+})
+
+ok('Studio 侧已有不同值：采用生效值，不采用 Studio 旧值', () => {
+  // 这是本次修复的核心——旧实现保留 Studio 的 'FROM_STUDIO'，会静默改掉站点表现
+  const p = planShadowAdopt(cfg({ title: 'FROM_STUDIO' }), { title: 'FROM_USER' }, ['title'])
+  assert.equal((p.proposed as Record<string, unknown>).title, 'FROM_USER', '必须是 config.mts 里生效的那个值')
+  assert.deepEqual(p.adopted, ['title'])
+  assert.equal(p.valueChanges.length, 1)
+  assert.deepEqual(p.valueChanges[0], { key: 'title', live: 'FROM_USER', studio: 'FROM_STUDIO' })
+})
+
+ok('Studio 侧值与生效值相同：无 valueChanges', () => {
+  const p = planShadowAdopt(cfg({ title: 'Same' }), { title: 'Same' }, ['title'])
+  assert.equal((p.proposed as Record<string, unknown>).title, 'Same')
+  assert.deepEqual(p.valueChanges, [])
+  assert.deepEqual(p.adopted, ['title'])
+})
+
+ok('多个键一起接管，逐个以生效值覆盖', () => {
+  const disk = cfg({ title: 'STUDIO_T', lang: 'en' })
+  const p = planShadowAdopt(disk, { title: 'LIVE_T', description: 'LIVE_D', lang: 'zh-CN' }, [
+    'title',
+    'description',
+    'lang'
+  ])
+  const rec = p.proposed as Record<string, unknown>
+  assert.equal(rec.title, 'LIVE_T')
+  assert.equal(rec.description, 'LIVE_D')
+  assert.equal(rec.lang, 'zh-CN')
+  assert.deepEqual([...p.adopted].sort(), ['description', 'lang', 'title'])
+  // title / lang 有旧值冲突，description 是新增
+  assert.deepEqual(p.valueChanges.map((c) => c.key).sort(), ['lang', 'title'])
+})
+
+ok('嵌套对象的差异也报进 valueChanges（整个 themeConfig 被生效值替换）', () => {
+  const disk = cfg({ themeConfig: { nav: [{ text: 'Studio', link: '/' }] } })
+  const live = { themeConfig: { nav: [{ text: 'Live', link: '/live/' }] } }
+  const p = planShadowAdopt(disk, live, ['themeConfig'])
+  assert.deepEqual((p.proposed as Record<string, unknown>).themeConfig, live.themeConfig)
+  assert.equal(p.valueChanges.length, 1)
+  assert.equal(p.valueChanges[0].key, 'themeConfig')
+})
+
+ok('空 removed 原样返回，不产生任何变化', () => {
+  const disk = cfg({ title: 'Keep' })
+  const p = planShadowAdopt(disk, { title: 'Ignored' }, [])
+  assert.deepEqual(p.proposed, disk)
+  assert.deepEqual(p.adopted, [])
+  assert.deepEqual(p.valueChanges, [])
+})
+
+ok('不修改入参 diskConfig（浅拷贝隔离）', () => {
+  const disk = cfg({ title: 'Original' })
+  planShadowAdopt(disk, { title: 'Live' }, ['title'])
+  assert.equal((disk as Record<string, unknown>).title, 'Original', '入参不能被就地改写')
+})
+
+ok('与迁移向导语义一致：最终值 = config.mts 的值', () => {
+  // migrate.ts 走的是 record[k] = cfg[k]，两条路径必须给出同一个结果
+  const disk = cfg({ title: 'STUDIO' })
+  const values = { title: 'USER' }
+  const shadow = (planShadowAdopt(disk, values, ['title']).proposed as Record<string, unknown>).title
+  const migrate = { ...disk } as Record<string, unknown>
+  for (const k of Object.keys(values)) migrate[k] = values[k]
+  assert.equal(shadow, migrate.title)
+  assert.equal(shadow, 'USER')
 })
 
 console.log(`\n[adopt] ${passed} 项通过`)

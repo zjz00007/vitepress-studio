@@ -10,7 +10,11 @@ export default defineConfig({
     emptyOutDir: true
   },
   server: {
-    port: 5188,
+    // 绑定 IPv4，避免 Windows 下 localhost 解析到 ::1 时 EACCES
+    host: '127.0.0.1',
+    // 避开 Windows 保留端口段（netsh interface ipv4 show excludedportrange tcp），
+    // 本机 5273–5372 / 5538–5637 被排除，dev 用 5387，预览端口在 preview.ts 用 5388
+    port: 5387,
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:4839',

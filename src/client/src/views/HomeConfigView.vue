@@ -201,6 +201,10 @@ const actionThemes = [
   { label: '主按钮', value: 'brand' },
   { label: '次按钮', value: 'alt' }
 ]
+const targetOptions = [
+  { label: '当前窗口', value: '_self' },
+  { label: '新标签页', value: '_blank' }
+]
 function heroActions(): HeroAction[] {
   if (!Array.isArray(hero.value.actions)) hero.value.actions = []
   return hero.value.actions
@@ -422,19 +426,17 @@ function clearHeroDark(): void {
       <!-- 主视觉 -->
       <div class="card">
         <div class="card-title">主视觉</div>
-        <div class="grid">
-          <div class="form-item">
-            <label class="form-label">产品名称</label>
-            <NInput :value="str(hero.name)" placeholder="例如：My Docs" @update:value="(v: string) => (hero.name = v)" />
-          </div>
-          <div class="form-item">
-            <label class="form-label">主标题</label>
-            <NInput :value="str(hero.text)" placeholder="例如：让文档写作变得简单" @update:value="(v: string) => (hero.text = v)" />
-          </div>
-          <div class="form-item">
-            <label class="form-label">副标题</label>
-            <NInput :value="str(hero.tagline)" placeholder="例如：专注实践，沉淀可复用的知识与经验" @update:value="(v: string) => (hero.tagline = v)" />
-          </div>
+        <div class="form-item">
+          <label class="form-label">产品名称</label>
+          <NInput :value="str(hero.name)" placeholder="例如：My Docs" @update:value="(v: string) => (hero.name = v)" />
+        </div>
+        <div class="form-item">
+          <label class="form-label">主标题</label>
+          <NInput :value="str(hero.text)" placeholder="例如：让文档写作变得简单" @update:value="(v: string) => (hero.text = v)" />
+        </div>
+        <div class="form-item">
+          <label class="form-label">副标题</label>
+          <NInput :value="str(hero.tagline)" placeholder="例如：专注实践，沉淀可复用的知识与经验" @update:value="(v: string) => (hero.tagline = v)" />
         </div>
 
         <div class="form-item">
@@ -500,24 +502,37 @@ function clearHeroDark(): void {
         </div>
       </div>
 
-      <!-- 首页按钮（独立卡片） -->
+      <!-- 首页按钮（每个按钮一张卡，左标签 + 右控件，一行一项） -->
       <div class="card">
         <div class="card-title">首页按钮 <span class="card-sub">建议 1–2 个，不需要可留空</span></div>
-        <div v-for="(a, i) in heroActions()" :key="i" class="action-row">
-          <span class="row-index">{{ i + 1 }}</span>
-          <NSelect :value="a.theme ?? 'brand'" size="small" :options="actionThemes" style="width: 110px" @update:value="(v: string) => (a.theme = v)" />
-          <NInput :value="str(a.text)" size="small" placeholder="按钮文字" @update:value="(v: string) => (a.text = v)" />
-          <NInput :value="str(a.link)" size="small" placeholder="链接，如 /guide/start" @update:value="(v: string) => (a.link = v)" />
-          <NInput
-            :value="str(a.target)"
-            size="small"
-            placeholder="_blank或_self"
-            title="_blank 新标签页打开；留空或 _self 为当前页打开"
-            @update:value="(v: string) => (a.target = v)"
-          />
-          <NButton size="tiny" @click="openPicker(a, 'link')">选页面</NButton>
-          <NButton size="small" quaternary type="error" @click="removeAction(i)">删除</NButton>
+        <div v-for="(a, i) in heroActions()" :key="i" class="action-card">
+          <div class="item-head">
+            <span class="row-index">{{ i + 1 }}</span>
+            <span class="item-title">按钮 {{ i + 1 }}</span>
+            <div class="spacer" />
+            <NButton size="tiny" quaternary type="error" @click="removeAction(i)">删除</NButton>
+          </div>
+          <div class="form-item">
+            <label class="form-label">按钮文字</label>
+            <NInput :value="str(a.text)" size="small" placeholder="如 立即开始" @update:value="(v: string) => (a.text = v)" />
+          </div>
+          <div class="form-item">
+            <label class="form-label">按钮样式</label>
+            <NSelect :value="a.theme ?? 'brand'" size="small" :options="actionThemes" @update:value="(v: string) => (a.theme = v)" />
+          </div>
+          <div class="form-item">
+            <label class="form-label">跳转链接</label>
+            <span class="input-with-btn">
+              <NInput :value="str(a.link)" size="small" placeholder="如 /guide/start" @update:value="(v: string) => (a.link = v)" />
+              <NButton size="tiny" @click="openPicker(a, 'link')">选页面</NButton>
+            </span>
+          </div>
+          <div class="form-item">
+            <label class="form-label">打开方式</label>
+            <NSelect :value="str(a.target) || '_self'" size="small" :options="targetOptions" @update:value="(v: string) => (a.target = v === '_self' ? undefined : v)" />
+          </div>
         </div>
+        <div v-if="!heroActions().length" class="hint" style="padding: 8px 0">还没有首页按钮。</div>
         <NButton size="small" dashed @click="addAction">+ 添加按钮</NButton>
       </div>
 
@@ -589,14 +604,25 @@ function clearHeroDark(): void {
                 清除图标
               </NButton>
             </div>
-            <!-- 右栏：字段（标题在左、输入框在右） -->
+            <!-- 右栏：字段（标签在上、输入框在下） -->
             <div class="feature-fields">
-              <div class="form-item">
-                <label class="form-label">标题</label>
+              <label class="field">
+                <span class="field-name">标题</span>
                 <NInput :value="str(f.title)" size="small" placeholder="卡片标题，例如：极速构建" @update:value="(v: string) => (f.title = v)" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">描述</label>
+              </label>
+              <label class="field">
+                <span class="field-name">链接文字</span>
+                <NInput :value="str(f.linkText)" size="small" placeholder="例如：了解更多" @update:value="(v: string) => (f.linkText = v)" />
+              </label>
+              <label class="field field-full">
+                <span class="field-name">链接</span>
+                <span class="input-with-btn">
+                  <NInput :value="str(f.link)" size="small" placeholder="跳转链接（可选），如 /guide/intro" @update:value="(v: string) => (f.link = v)" />
+                  <NButton size="tiny" @click="openPicker(f, 'link')">选页面</NButton>
+                </span>
+              </label>
+              <label class="field field-full">
+                <span class="field-name">描述</span>
                 <NInput
                   :value="str(f.details)"
                   size="small"
@@ -605,33 +631,22 @@ function clearHeroDark(): void {
                   placeholder="用一句话说明这个特性"
                   @update:value="(v: string) => (f.details = v)"
                 />
-              </div>
-              <div class="form-item">
-                <label class="form-label">链接</label>
-                <div class="feature-link-controls">
-                  <NInput :value="str(f.link)" size="small" placeholder="跳转链接（可选），如 /guide/intro" @update:value="(v: string) => (f.link = v)" />
-                  <NButton size="tiny" @click="openPicker(f, 'link')">选页面</NButton>
-                </div>
-              </div>
-              <div class="form-item">
-                <label class="form-label">链接文字</label>
-                <NInput :value="str(f.linkText)" size="small" placeholder="例如：了解更多" @update:value="(v: string) => (f.linkText = v)" />
-              </div>
+              </label>
               <template v-if="iconSrc(f.icon)">
-                <div class="form-item">
-                  <label class="form-label">图标 alt</label>
+                <label class="field field-full">
+                  <span class="field-name">图标 alt</span>
                   <NInput :value="iconAlt(f.icon)" size="small" placeholder="图标替代文本（可选）" @update:value="(v: string) => setIconAlt(f, v)" />
-                </div>
-                <div class="form-item">
-                  <label class="form-label">图标尺寸</label>
-                  <div class="feature-link-controls">
+                </label>
+                <div class="field field-full">
+                  <span class="field-name">图标尺寸</span>
+                  <span class="input-with-btn size-controls">
                     <NInput :value="iconWidth(f.icon)" size="small" placeholder="宽，如 48" @update:value="(v: string) => setIconSize(f, 'width', v)" />
                     <NInput :value="iconHeight(f.icon)" size="small" placeholder="高，如 48" @update:value="(v: string) => setIconSize(f, 'height', v)" />
                     <span class="inline-switch">
                       <NSwitch size="small" :value="iconWrap(f.icon)" @update:value="(v: boolean) => setIconWrap(f, v)" />
                       自动换行
                     </span>
-                  </div>
+                  </span>
                 </div>
               </template>
             </div>
@@ -677,23 +692,33 @@ function clearHeroDark(): void {
 </template>
 
 <style scoped>
-/* 本页所有表单项统一为「标题在左、输入框在右」 */
+/* 特性卡片字段：标签在上、输入框在下 */
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field-full { grid-column: 1 / -1; }
+.field-name { font-size: 12px; font-weight: 500; color: var(--text2); }
+.field > :deep(.n-input),
+.field > :deep(.n-select) { width: 100%; }
+.input-with-btn { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.input-with-btn > :deep(.n-input) { flex: 1; min-width: 0; }
+
+/* 主视觉 / 首页按钮：左标签 + 右控件，一行一项 */
 .form-item {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 .form-label {
   width: 88px;
   flex-shrink: 0;
   margin: 0;
   text-align: right;
+  font-size: 12px;
+  color: var(--text2);
 }
-.form-item > :deep(.n-input) {
-  flex: 1;
-  min-width: 0;
-}
+.form-item > :deep(.n-input),
+.form-item > :deep(.n-select),
+.form-item > .input-with-btn { flex: 1; min-width: 0; }
 
 /* 主视觉图片：方形上传块（点击从图片库选择） */
 .hero-upload {
@@ -715,18 +740,16 @@ function clearHeroDark(): void {
   font-size: 12px;
   color: var(--text4);
 }
-/* 按钮行：序号 / 样式 / 文字 / 链接 / target / 选页面 / 删除 对齐 */
-.action-row {
-  display: grid;
-  grid-template-columns: 18px 110px 130px minmax(100px, 1fr) 170px auto auto;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  margin-bottom: 8px;
+/* 每个首页按钮一张卡：标题栏 + 两列字段 */
+.action-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r10);
+  padding: 10px 14px 14px;
+  margin-bottom: 10px;
   background: var(--soft);
-  border: 1px solid var(--border2);
-  border-radius: 8px;
 }
+.item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.item-title { font-size: 13px; font-weight: 600; color: var(--text2); }
 .row-index {
   width: 18px;
   height: 18px;
@@ -832,19 +855,12 @@ function clearHeroDark(): void {
   font-size: 30px;
   line-height: 1;
 }
-.feature-fields .form-item {
-  margin-bottom: 10px;
+.feature-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
 }
-.feature-fields .form-label {
-  width: 56px;
-}
-.feature-link-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-}
+.size-controls > :deep(.n-input) { max-width: 140px; }
 .inline-switch {
   display: inline-flex;
   align-items: center;
@@ -852,10 +868,6 @@ function clearHeroDark(): void {
   font-size: 12px;
   color: var(--text3);
   white-space: nowrap;
-}
-.feature-link-controls > :deep(.n-input) {
-  flex: 1;
-  min-width: 0;
 }
 
 /* 源码模式 */
@@ -899,12 +911,8 @@ function clearHeroDark(): void {
 }
 
 @media (max-width: 900px) {
-  .action-row {
-    grid-template-columns: 18px 110px minmax(0, 1fr) auto;
-    row-gap: 6px;
-  }
-  .action-row > :nth-child(3) {
-    grid-column: 1 / -1;
+  .feature-fields {
+    grid-template-columns: 1fr;
   }
   .feature-body {
     grid-template-columns: 1fr;

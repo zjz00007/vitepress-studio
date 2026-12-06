@@ -17,6 +17,8 @@ interface BackupEntry {
 interface BackupMeta extends BackupRecord {
   /** 新格式记录；旧备份没有该字段，回退到 basename 兼容 */
   entries?: BackupEntry[]
+  /** 本次写入才会创建、备份时并不存在的文件：恢复时一并删除，保证回滚原子 */
+  absent?: string[]
 }
 
 export class BackupManager {
@@ -32,10 +34,14 @@ export class BackupManager {
   /**
    * 备份一组文件或目录（目录会递归展开其中的文件）。
    * protectId 用于回滚时保护正在读取的备份不被 prune 删除。
+   * absent 记录「本次操作才会创建、备份时并不存在」的文件，恢复时一并删除。
    */
-  create(files: string[], protectId?: string): string | null {
+  create(files: string[], protectId?: string, absent: string[] = []): string | null {
     const existing = this.expand(files)
     if (existing.length === 0) return null
+    const absentTargets = absent
+      .map((raw) => this.restorablePath(raw))
+      .filter((target): target is string => target !== null && !existing.includes(target))
     fs.mkdirSync(this.backupDir, { recursive: true })
     const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
     const idDir = path.join(this.backupDir, id)
@@ -49,7 +55,11 @@ export class BackupManager {
     })
     fs.writeFileSync(
       path.join(idDir, '_meta.json'),
-      JSON.stringify({ id, timestamp: new Date().toISOString(), files: existing, entries }, null, 2)
+      JSON.stringify(
+        { id, timestamp: new Date().toISOString(), files: existing, entries, absent: absentTargets },
+        null,
+        2
+      )
     )
     this.prune(protectId)
     return id
@@ -96,23 +106,25 @@ export class BackupManager {
 
       const planned: Array<{ source: string; backupFile: string }> = []
       for (const raw of sources) {
-        if (typeof raw !== 'string') continue
-        const source = path.resolve(raw)
-        if (!isPathInside(this.projectRoot, source) || isPathInside(this.backupDir, source)) continue
-        const sourceRel = path.relative(this.projectRoot, source).replace(/\\/g, '/')
-        if (sourceRel.split('/').some((seg) => ['.studio', '.git', 'node_modules'].includes(seg.toLowerCase()))) {
-          continue
-        }
+        const source = this.restorablePath(raw)
+        if (!source) continue
         const stored = storedBySource.get(source) ?? path.basename(source)
         if (!isSafeStoredName(stored)) continue
         const backupFile = path.join(dir, stored)
         if (!isPathInside(dir, backupFile) || !fs.existsSync(backupFile)) continue
         planned.push({ source, backupFile })
       }
-      if (planned.length === 0) return { ok: false, files: [] }
+      const absentTargets: string[] = []
+      if (Array.isArray(meta.absent)) {
+        for (const raw of meta.absent) {
+          const target = this.restorablePath(raw)
+          if (target && !absentTargets.includes(target)) absentTargets.push(target)
+        }
+      }
+      if (planned.length === 0 && absentTargets.length === 0) return { ok: false, files: [] }
 
-      // 先为当前状态创建一份备份，再执行覆盖；保护正在恢复的记录不被 prune
-      this.create(planned.map((p) => p.source), id)
+      // 先为当前状态创建一份备份（含即将被删除的文件），再执行；保护正在恢复的记录不被 prune
+      this.create([...planned.map((p) => p.source), ...absentTargets], id)
 
       const restored: string[] = []
       for (const { source, backupFile } of planned) {
@@ -120,10 +132,30 @@ export class BackupManager {
         fs.copyFileSync(backupFile, source)
         restored.push(source)
       }
-      return { ok: restored.length > 0, files: restored }
+      // 备份时不存在、由本次操作创建的文件：删掉才算回到备份那一刻的状态
+      const removed: string[] = []
+      for (const target of absentTargets) {
+        try {
+          if (fs.existsSync(target)) {
+            fs.rmSync(target, { recursive: true, force: true })
+            removed.push(target)
+          }
+        } catch { /* 删除失败不影响已恢复的文件 */ }
+      }
+      return { ok: restored.length > 0 || removed.length > 0, files: [...restored, ...removed] }
     } catch {
       return { ok: false, files: [] }
     }
+  }
+
+  /** 备份/恢复允许触碰的路径：必须在项目根内，且不在备份目录、.studio、.git、node_modules 里 */
+  private restorablePath(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null
+    const abs = path.resolve(raw)
+    if (!isPathInside(this.projectRoot, abs) || isPathInside(this.backupDir, abs)) return null
+    const rel = path.relative(this.projectRoot, abs).replace(/\\/g, '/')
+    if (rel.split('/').some((seg) => ['.studio', '.git', 'node_modules'].includes(seg.toLowerCase()))) return null
+    return abs
   }
 
   /** 展开目录并只保留项目根内的真实文件，去重后返回绝对路径 */

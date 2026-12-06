@@ -7,6 +7,8 @@ import type {
   ConfigApplyRequest,
   ConfigPreviewRequest,
   ManagedEnableRequest,
+  MigrateApplyRequest,
+  MigratePreviewRequest,
   SetupOptions,
   StudioAttachMode,
   StudioConfig,
@@ -30,12 +32,12 @@ import {
   type DetectResult
 } from './project.js'
 import { BackupManager } from './backup.js'
-import { deepDiff } from './diff.js'
 import {
   ADOPTABLE_KEYS,
   adoptableShadowed,
   isJsonSafe,
   loadConfigValues,
+  planShadowAdopt,
   stripShadowedKeys
 } from './adopt.js'
 import {
@@ -43,6 +45,7 @@ import {
   writeStudioConfig,
   studioConfigPath,
   hashOf,
+  isValidTheme,
   STUDIO_CONFIG_KEYS
 } from './studioConfig.js'
 import { previewConfigDiff } from './studioConfig.js'
@@ -54,9 +57,12 @@ import {
   enableManaged,
   findWrapper,
   wrapperAbsPath,
-  wrapperExtFor
+  wrapperExtFor,
+  wrapperNeedsRefresh
 } from './managed.js'
+import { buildMigratePreview, planAttach } from './migrate.js'
 import { SetupRunner } from './setup.js'
+import { seedStudioConfigAfterSetup } from './setupTakeover.js'
 import { scanPages, extractTitle } from './pages.js'
 import { FileManager, sha1 } from './files.js'
 import {
@@ -69,14 +75,15 @@ import {
 import { ContentManager, saveUploadedImage, type MarkdownWriteRequest } from './content.js'
 import { deleteImage, listImages, lookupImage } from './images.js'
 import { scanColumns, buildColumnIndexContent } from './columns.js'
-import { generateSidebar, mergeAddOnly, normalizeSidebar } from './autosidebar.js'
+import { countNewLinks, createDateResolver, generateSidebar, mergesIntoByDir, mergeAddOnly, normalizeSidebar } from './autosidebar.js'
 import { findBrokenLinks } from './links.js'
 import { PreviewScheduler } from './preview.js'
 import { SyncWatcher } from './sync.js'
-import { BuildScheduler } from './build.js'
+import { BuildScheduler, runSmokeTest } from './build.js'
 import { zipDirectory } from './zip.js'
 import { diagnoseProject, fixDiagnostics, type DiagnosticItem } from './diagnostics.js'
 import { buildDeployConfig, applyDeployConfig, type DeployPlatform } from './deploy.js'
+import { cleanupThemeFiles, planThemeFiles, readThemeManifest, syncThemeFiles } from './theme.js'
 
 export interface ServerOptions {
   root: string
@@ -240,7 +247,13 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     await ctx.sync.stop()
     ctx = buildContext(fresh)
     startSync()
-    return { ok: true, info: fresh.info }
+
+    // 向导搭出的站点：把脚手架配置播种进 Studio 并建立合并入口，
+    // 否则用户第一次在 Studio 改标题会被 config.<ext> 的字面量键遮蔽。
+    // 只对全新站点（studio.config.json 不存在）生效，失败只报 reason 不阻断进入后台。
+    const seeded = await seedStudioConfigAfterSetup(opts.root, fresh, ctx.backup)
+    if (seeded.changed) ctx.detect = detectProject(opts.root)
+    return { ok: true, info: ctx.detect.info, seeded }
   })
 
   // ---- 配置读取 ----
@@ -272,10 +285,26 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const diff = previewConfigDiff(ctx.detect.info.vitepressDir, body.config)
     const files: string[] = []
     if (diff.length > 0 || !disk.exists) files.push(studioConfigPath(ctx.detect.info.vitepressDir))
-    return { diff, files, conflict }
+    // 主题文件规划（纯预览不落盘）：把将生成/删除的主题文件并入 files 列表展示
+    const plan = planThemeFiles(ctx.detect.info.vitepressDir, body.config)
+    const manifest = readThemeManifest(ctx.detect.info.vitepressDir)?.files ?? []
+    const themeSummary = {
+      created: [...plan.files.keys()].filter((rel) => !manifest.includes(rel)),
+      updated: [...plan.files.keys()].filter((rel) => manifest.includes(rel)),
+      removed: manifest.filter((rel) => !plan.files.has(rel)),
+      skipped: plan.skipped
+    }
+    if (themeSummary.created.length || themeSummary.updated.length || themeSummary.removed.length) {
+      for (const rel of [...themeSummary.created, ...themeSummary.updated, ...themeSummary.removed]) {
+        files.push(path.join(ctx.detect.info.vitepressDir, ...rel.split('/')))
+      }
+    }
+    return { diff, files, conflict, themeSummary }
   })
 
   // ---- 配置写入（含备份；可选同步注入 config.mts） ----
+  // （写盘后调用 runSmokeTest() 做冒烟构建，见 build.ts / ARCHITECTURE 4.1）
+
   app.post('/api/config/apply', async (req, reply) => {
     const body = req.body as ConfigApplyRequest
     if (!isValidConfig(body?.config)) return reply.code(400).send({ error: '无效的配置结构' })
@@ -303,11 +332,34 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     }
 
     writeStudioConfig(ctx.detect.info.vitepressDir, body.config)
+    // 托管态下旧包装缺少 features 运行时 → 自动刷新（Studio 自有文件，写前备份）
+    if (currentMode() === 'managed' && wrapperNeedsRefresh(ctx.detect.info.vitepressDir)) {
+      const wrapper = findWrapper(ctx.detect.info.vitepressDir)
+      if (wrapper) {
+        ctx.backup.create([wrapper])
+        enableManaged(ctx.detect.info.vitepressDir, userConfigFileName())
+      }
+    }
+    // 主题文件同步（幂等，内容比对后通常零写入；变更自带备份，见 theme.ts）
+    const themeResult = syncThemeFiles(ctx.detect.info.vitepressDir, body.config, ctx.backup)
     return {
       ok: true,
       backupId,
       injected: ctx.detect.configAbsPath ? checkInjected(ctx.detect.configAbsPath) : false,
-      mode: currentMode()
+      mode: currentMode(),
+      theme: themeResult,
+      smoke: await runSmokeTest(ctx.build)
+    }
+  })
+
+  // ---- 主题孤儿文件清理（theme/ 下带 Studio 标记但不在 manifest 的文件，备份后删除） ----
+  app.post('/api/theme/cleanup', async (req, reply) => {
+    try {
+      const removed = cleanupThemeFiles(ctx.detect.info.vitepressDir, ctx.backup)
+      ctx.detect = detectProject(opts.root)
+      return { ok: true, removed }
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
     }
   })
 
@@ -340,27 +392,15 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       }
 
       const disk = readStudioConfig(ctx.detect.info.vitepressDir)
-      const proposed: StudioConfig = { ...disk.config }
-      const adopted: string[] = []
-      const record = proposed as unknown as Record<string, unknown>
-      for (const k of stripped.removed) {
-        // Studio 侧已有现成值则保留 Studio 的，只用用户值补空缺
-        if (record[k] === undefined) {
-          record[k] = values[k]
-          adopted.push(k)
-        }
-      }
+      // 一律以站点当前生效值写入（与迁移向导 / head 去重 / buildEnd 排序同一原则），
+      // 接管是零变化的搬运动作；Studio 侧存过但从未生效的旧值会被覆盖并单独提示。
+      const { proposed, adopted, valueChanges } = planShadowAdopt(
+        disk.config,
+        values,
+        stripped.removed
+      )
       if (!isValidConfig(proposed)) {
         return reply.code(400).send({ error: '接管后的配置结构校验未通过，请手动处理' })
-      }
-
-      // 这些键接管后以 Studio 现有值生效；若与站点当前生效值不同，站点表现会随之变化——
-      // studio.config.json 的 diff 里看不到（它本来就没变），必须单独提示
-      const valueChanges: Array<{ key: string; live: unknown; studio: unknown }> = []
-      for (const k of stripped.removed) {
-        if (deepDiff(record[k], values[k]).length > 0) {
-          valueChanges.push({ key: k, live: values[k], studio: record[k] })
-        }
       }
 
       return {
@@ -430,7 +470,114 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       hash,
       injected: checkInjected(configAbs),
       mode: currentMode(),
-      shadowedKeys: ctx.detect.info.shadowedKeys
+      shadowedKeys: ctx.detect.info.shadowedKeys,
+      smoke: await runSmokeTest(ctx.build)
+    }
+  })
+
+  // ---- 迁移向导：把已有站点的核心数据吸收进 Studio（求值快照 + 混合接管） ----
+  app.post('/api/migrate/preview', async (req, reply) => {
+    ctx.detect = detectProject(opts.root)
+    const configAbs = ctx.detect.configAbsPath
+    if (!configAbs) return reply.code(400).send({ error: '未找到原生配置文件' })
+    const body = (req.body ?? {}) as MigratePreviewRequest
+    if (body.keys !== undefined && (!Array.isArray(body.keys) || !body.keys.every((k) => typeof k === 'string'))) {
+      return reply.code(400).send({ error: 'keys 必须是字符串数组' })
+    }
+    try {
+      const vpDir = ctx.detect.info.vitepressDir
+      return await buildMigratePreview({
+        root: opts.root,
+        vitepressDir: vpDir,
+        configAbs,
+        configRelPath: ctx.detect.info.configRelPath ?? path.basename(configAbs),
+        canManage: ctx.detect.info.canManage && configDirUsable(vpDir),
+        alreadyManaged: findWrapper(vpDir) !== null,
+        userConfigFileName: userConfigFileName(),
+        keys: body.keys,
+        features: body.features,
+        enableManaged: body.enableManaged
+      })
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+
+  app.post('/api/migrate/apply', async (req, reply) => {
+    const body = (req.body ?? {}) as MigrateApplyRequest
+    ctx.detect = detectProject(opts.root)
+    const configAbs = ctx.detect.configAbsPath
+    if (!configAbs) return reply.code(400).send({ error: '未找到原生配置文件' })
+    if (!Array.isArray(body.keys) || body.keys.length === 0 || !body.keys.every((k) => typeof k === 'string')) {
+      return reply.code(400).send({ error: '缺少 keys' })
+    }
+    const allowed = new Set(ADOPTABLE_KEYS)
+    if (!body.keys.every((k) => allowed.has(k))) return reply.code(400).send({ error: '包含不可接管的字段' })
+    if (typeof body.after !== 'string') return reply.code(400).send({ error: '缺少 after（改写后的配置内容）' })
+    if (typeof body.configHash !== 'string') return reply.code(400).send({ error: '缺少 configHash' })
+    if (!isValidConfig(body.proposed)) return reply.code(400).send({ error: '无效的配置结构' })
+
+    const before = fs.readFileSync(configAbs, 'utf-8')
+    if (hashOf(before) !== body.configHash) {
+      return reply.code(409).send({ error: '配置文件已被外部修改，请重新预览', conflict: true })
+    }
+    // 与遮蔽键接管同一套防线：服务端按 keys 重新剥离，再据此算合并入口，必须与预览逐字一致
+    let expected: string
+    try {
+      expected = stripShadowedKeys(before, body.keys).next
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+
+    const vpDir = ctx.detect.info.vitepressDir
+    const canManageNow = ctx.detect.info.canManage && configDirUsable(vpDir)
+    const existingWrapper = findWrapper(vpDir)
+    const plan = planAttach({
+      source: expected,
+      canManage: canManageNow,
+      alreadyManaged: existingWrapper !== null,
+      alreadyInjected: before.includes('studio.config.json'),
+      enableManaged: Boolean(body.enableManaged)
+    })
+    // 混合接管的生效前提：没有合并入口时 studio.config.json 不会被读到，接管的键会凭空失效。
+    // 宁可拒绝写入也不能留下坏状态（写入前拦截，此刻尚未改动任何文件）。
+    if (plan.error) {
+      return reply.code(400).send({ error: `无法建立配置合并入口：${plan.error}` })
+    }
+    if (plan.content !== body.after) {
+      return reply.code(400).send({ error: '配置内容与预览不一致，请重新预览' })
+    }
+
+    const disk = readStudioConfig(vpDir)
+    const filesToBackup = [configAbs]
+    if (disk.exists) filesToBackup.push(studioConfigPath(vpDir))
+    if (existingWrapper) filesToBackup.push(existingWrapper)
+    // 回滚必须原子：本次新建的文件记为 absent，恢复备份时一并删掉（否则包装会残留成孤儿）
+    const absent: string[] = []
+    if (!disk.exists) absent.push(studioConfigPath(vpDir))
+    if (plan.mode === 'managed' && !existingWrapper) {
+      absent.push(wrapperAbsPath(vpDir, wrapperExtFor(userConfigFileName())))
+    }
+    const backupId = ctx.backup.create(filesToBackup, undefined, absent)
+    if (!backupId) return reply.code(500).send({ error: '创建备份失败，已中止写入' })
+
+    fs.writeFileSync(configAbs, plan.content, 'utf-8')
+    const newHash = writeStudioConfig(vpDir, body.proposed)
+
+    // 混合接管的生效前提：托管包装（未接入时一并启用；已托管则确保包装含 features 运行时）
+    if (plan.mode === 'managed' && (!existingWrapper || wrapperNeedsRefresh(vpDir))) {
+      enableManaged(vpDir, userConfigFileName())
+    }
+
+    ctx.detect = detectProject(opts.root)
+    return {
+      ok: true,
+      attachMode: plan.mode,
+      backupId,
+      hash: newHash,
+      mode: currentMode(),
+      shadowedKeys: ctx.detect.info.shadowedKeys,
+      smoke: await runSmokeTest(ctx.build)
     }
   })
 
@@ -808,25 +955,14 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       const disk = readStudioConfig(ctx.detect.info.vitepressDir)
       const sidebar = normalizeSidebar(disk.config.themeConfig?.sidebar)
       const existing = sidebar[body.prefix] ?? []
-      const merged = mergeAddOnly(existing, applyColumnLabels(generated, body.scopeDir ?? '', disk.config.columns, existing))
+      const dateOf = createDateResolver(ctx.detect.srcDirAbs)
+      const merged = mergeAddOnly(
+        existing,
+        applyColumnLabels(generated, body.scopeDir ?? '', disk.config.columns, existing),
+        { dateOf }
+      )
 
-      // 统计新增数量（按链接去重计数）
-      const existingLinks = new Set<string>()
-      const collect = (items: typeof existing): void => {
-        for (const i of items) {
-          if (i.link) existingLinks.add(i.link)
-          if (i.items) collect(i.items)
-        }
-      }
-      collect(existing)
-      let addedCount = 0
-      const countNew = (items: typeof generated): void => {
-        for (const i of items) {
-          if (!i.items && i.link && !existingLinks.has(i.link)) addedCount++
-          if (i.items) countNew(i.items)
-        }
-      }
-      countNew(generated)
+      const addedCount = countNewLinks(existing, generated)
 
       return { addedCount, mergedItems: merged }
     } catch (e) {
@@ -846,30 +982,13 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     return idx === -1 ? '' : clean.slice(0, idx)
   }
 
-  /** 统计 generated 中尚未存在于 existing 的链接数 */
-  function countAddedLinks(existing: SidebarItem[], generated: SidebarItem[]): number {
-    const known = new Set<string>()
-    const collect = (items: SidebarItem[]): void => {
-      for (const i of items) {
-        if (i.link) known.add(i.link)
-        if (i.items) collect(i.items)
-      }
-    }
-    collect(existing)
-    let n = 0
-    const walk = (items: SidebarItem[]): void => {
-      for (const i of items) {
-        if (!i.items && i.link && !known.has(i.link)) n++
-        if (i.items) walk(i.items)
-      }
-    }
-    walk(generated)
-    return n
-  }
-
   /**
    * 生成的分组 text 应用栏目中文名映射。
-   * 仅对「新」分组生效：现有分组若已用目录名（或已是中文），保持原样不动（只增不删）。
+   * 「是不是新分组」与 mergeAddOnly 统一按目录归属判（不再按文字各判一套）：
+   *   · 会按目录并进已有分组 → 不改名，合并后沿用已有分组的文案（改了也用不上）；
+   *   · 归属不到、且中文名没被别的分组占走 → 改成栏目中文名；
+   *   · 中文名已被占用 → 保持目录名，否则改出第二个同名分组，文字兜底会把它并进错误的组。
+   * 已有分组的文字仍全量收集：目录判据只看当前层，深层同名时靠它兜住。
    */
   function applyColumnLabels(
     items: SidebarItem[],
@@ -892,8 +1011,9 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
         if (!item.items) return item
         const route = dirPrefix ? `${dirPrefix}/${item.text}` : item.text
         const label = labels?.[route]?.label
+        const isKnown = mergesIntoByDir(existing, item)
         const text =
-          label && label !== item.text && !existingTexts.has(item.text) && !existingTexts.has(label)
+          label && label !== item.text && !isKnown && !existingTexts.has(label)
             ? label
             : item.text
         return { ...item, text, items: rename(item.items, route) }
@@ -931,7 +1051,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       hasListBlock: indexContent !== null && indexContent.includes('studio:article-list:start'),
       inList: listBlockLinks(indexContent).has('/' + route),
       articleTitle: extractTitle(ctx.files.absolute(clean)),
-      sidebar: { prefix, addedCount: countAddedLinks(existing, generated) }
+      sidebar: { prefix, addedCount: countNewLinks(existing, generated) }
     }
   })
 
@@ -957,7 +1077,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       scopeDir: dir,
       sortRule: 'filename'
     })
-    const merged = mergeAddOnly(existing, generated)
+    const merged = mergeAddOnly(existing, generated, { dateOf: createDateResolver(ctx.detect.srcDirAbs) })
     return {
       dir,
       indexRel,
@@ -966,7 +1086,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       indexAfter,
       indexHash: hashIndexContent(indexBefore),
       articles: articles.map((a) => ({ title: a.title, url: '/' + a.route, dated: a.dated })),
-      sidebar: { prefix, mergedItems: merged, addedCount: countAddedLinks(existing, generated) }
+      sidebar: { prefix, mergedItems: merged, addedCount: countNewLinks(existing, generated) }
     }
   })
 
@@ -1161,5 +1281,32 @@ function isValidConfig(c: unknown): c is StudioConfig {
       if (typeof v !== 'object' || v === null || typeof (v as { label?: unknown }).label !== 'string') return false
     }
   }
+
+  // features 形态校验：仅 llms/seo/sitemap 三个子对象，字段为 boolean / string
+  if (obj.features !== undefined) {
+    if (typeof obj.features !== 'object' || obj.features === null || Array.isArray(obj.features)) return false
+    const fo = obj.features as Record<string, unknown>
+    if (!Object.keys(fo).every((k) => ['llms', 'seo', 'sitemap'].includes(k))) return false
+    const isBool = (v: unknown) => v === undefined || typeof v === 'boolean'
+    const isSub = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
+    if (fo.llms !== undefined) {
+      if (!isSub(fo.llms)) return false
+      const l = fo.llms as Record<string, unknown>
+      if (!isBool(l.enabled) || (l.intro !== undefined && typeof l.intro !== 'string')) return false
+    }
+    if (fo.seo !== undefined) {
+      if (!isSub(fo.seo)) return false
+      const s = fo.seo as Record<string, unknown>
+      if (!isBool(s.perPageMeta) || !isBool(s.autoDescription)) return false
+    }
+    if (fo.sitemap !== undefined) {
+      if (!isSub(fo.sitemap)) return false
+      const s = fo.sitemap as Record<string, unknown>
+      if (!isBool(s.enabled) || !isBool(s.lastmodFromFile)) return false
+    }
+  }
+
+  // theme 形态校验（独立函数，见 studioConfig.ts）
+  if (obj.theme !== undefined && !isValidTheme(obj.theme)) return false
   return true
 }

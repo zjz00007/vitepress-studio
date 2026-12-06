@@ -8,11 +8,14 @@ import {
   attrsOf,
   detectTrackingIds,
   findConflicts,
+  parseJsonLd,
   parseScriptSnippets,
   partition,
   replaceSlot,
   replaceTrackingId,
+  serializeJsonLd,
   serializeScripts,
+  slotOf,
   stripBase,
   toAbsolute,
   withBase
@@ -158,7 +161,12 @@ watch(
 function writeScripts(text: string, normalize = false): void {
   selfWrite = true
   try {
-    setSlot('script', parseScriptSnippets(text))
+    const parsed = parseScriptSnippets(text)
+    // 用户可能把 JSON-LD 也粘进统计框：要归位到结构化数据槽位，
+    // 否则它会以 script 身份插进来，和已有的结构化数据并存成两份。
+    const ld = parsed.filter((e) => slotOf(e) === 'jsonld')
+    setSlot('script', parsed.filter((e) => slotOf(e) === 'script'))
+    if (ld.length) setSlot('jsonld', ld)
     if (normalize) scriptText.value = serializeScripts(parts.value.script)
   } finally {
     selfWrite = false
@@ -188,6 +196,36 @@ function commitId(kind: 'gtag' | 'baidu', oldId: string): void {
   if (!next || next === oldId) return
   scriptText.value = replaceTrackingId(scriptText.value, kind, oldId, next)
   writeScripts(scriptText.value, true)
+}
+
+// ---------- 结构化数据 JSON-LD（与统计脚本分开：这是数据不是脚本） ----------
+
+const jsonldKey = computed(() => serializeJsonLd(parts.value.jsonld))
+const jsonldText = ref(jsonldKey.value)
+/** 正在输入但还没通过校验：配置里仍是上一版合法值，只在界面上标红 */
+const jsonldInvalid = computed(
+  () => jsonldText.value.trim() !== '' && parseJsonLd(jsonldText.value) === null
+)
+/** 自己写入触发的变更不需要回灌 textarea，否则每敲一个字都会被格式化打断 */
+let selfJsonLd = false
+watch(
+  jsonldKey,
+  (v) => {
+    if (!selfJsonLd && v !== jsonldText.value) jsonldText.value = v
+  },
+  { flush: 'sync' }
+)
+function onJsonLdInput(v: string): void {
+  jsonldText.value = v
+  const parsed = parseJsonLd(v)
+  // 非法 JSON：既不写回也不清空 —— 半截括号绝不能把线上结构化数据抹掉
+  if (parsed === null) return
+  selfJsonLd = true
+  try {
+    setSlot('jsonld', parsed)
+  } finally {
+    selfJsonLd = false
+  }
 }
 
 // ---------- 图片库选择 ----------
@@ -316,6 +354,24 @@ function onImagePicked(url: string): void {
               <span class="f-note">改这里会同步更新统计代码</span>
             </div>
           </div>
+        </div>
+      </NFormItem>
+
+      <!-- 结构化数据 JSON-LD：与统计脚本分开（这是数据不是脚本，改坏直接影响搜索收录） -->
+      <NFormItem label="结构化数据">
+        <div class="slot-body script-body">
+          <NInput
+            :value="jsonldText"
+            type="textarea"
+            :rows="4"
+            class="script-input"
+            placeholder='JSON-LD 结构化数据，如 {"@context":"https://schema.org","@type":"Organization",…}；可一次粘多段顶层 JSON。'
+            @update:value="(v: string) => onJsonLdInput(v)"
+          />
+          <div v-if="jsonldInvalid" class="f-note warning">
+            不是合法 JSON：已暂停写回，配置里的结构化数据保持不变，改对后自动保存。
+          </div>
+          <div v-else class="f-note">搜索引擎读取的结构化数据；格式非法时不写回，避免误清空。</div>
         </div>
       </NFormItem>
     </NForm>

@@ -85,6 +85,44 @@ function onLastUpdated(on: boolean): void {
   markDirty()
 }
 
+// ---------- SEO 增强（features，仅托管模式生效：包装文件内置运行时读取该字段） ----------
+function ensureFeatures() {
+  if (!studio.config.features) studio.config.features = {}
+  return studio.config.features
+}
+function managedOk(): boolean {
+  return studio.attachMode === 'managed'
+}
+function llmsEnabled(): boolean {
+  return studio.config.features?.llms?.enabled === true
+}
+function onLlmsToggle(on: boolean): void {
+  ensureFeatures().llms = { ...ensureFeatures().llms, enabled: on }
+  markDirty()
+}
+function onLlmsIntro(v: string): void {
+  ensureFeatures().llms = { ...ensureFeatures().llms, intro: v.trim() || undefined }
+  markDirty()
+}
+function seoFlag(key: 'perPageMeta' | 'autoDescription'): boolean {
+  return studio.config.features?.seo?.[key] === true
+}
+function onSeoToggle(key: 'perPageMeta' | 'autoDescription', on: boolean): void {
+  ensureFeatures().seo = { ...ensureFeatures().seo, [key]: on }
+  markDirty()
+}
+function sitemapEnabled(): boolean {
+  return studio.config.features?.sitemap?.enabled === true
+}
+function onSitemapToggle(on: boolean): void {
+  ensureFeatures().sitemap = { ...ensureFeatures().sitemap, enabled: on }
+  markDirty()
+}
+function onLastmodToggle(on: boolean): void {
+  ensureFeatures().sitemap = { ...ensureFeatures().sitemap, lastmodFromFile: on }
+  markDirty()
+}
+
 // ---------- 路由与构建 ----------
 const ignoreOptions = [
   { label: '检查并阻断构建（默认）', value: 'strict' },
@@ -575,6 +613,7 @@ const sections = [
   { key: 'basic', label: '基础信息' },
   { key: 'head', label: '页面头部' },
   { key: 'features', label: '功能开关' },
+  { key: 'seo', label: 'SEO 增强' },
   { key: 'layout', label: '布局与导航' },
   { key: 'route', label: '路由与构建' },
   { key: 'search', label: '搜索' },
@@ -799,6 +838,58 @@ onBeforeUnmount(() => {
           <div class="search-switch-field">
             <NSwitch :value="studio.config.lastUpdated === true" @update:value="onLastUpdated" />
             <span class="hint">按 Git 提交时间显示；关闭后不显示</span>
+          </div>
+        </NFormItem>
+      </NForm>
+    </div>
+
+    <div id="sec-seo" class="card sec">
+      <div class="card-title">SEO 增强 <span class="card-sub">llms.txt / canonical / sitemap，构建时由托管包装自动实现</span></div>
+      <div v-if="!managedOk()" class="hint" style="margin-bottom: 12px">
+        此功能依赖托管模式的包装配置注入构建钩子，请先在「项目概览 → 接入方式」启用托管。
+      </div>
+      <NForm label-placement="left" label-align="right" label-width="110px">
+        <NFormItem label="llms.txt">
+          <div class="search-switch-field">
+            <NSwitch :value="llmsEnabled()" :disabled="!managedOk()" @update:value="onLlmsToggle" />
+            <span class="hint">构建结束生成 llms.txt，按栏目自动收录文章（GEO：供 AI 搜索引擎引用）</span>
+          </div>
+        </NFormItem>
+        <NFormItem v-if="llmsEnabled()" label="llms 简介">
+          <NInput
+            type="textarea"
+            :rows="2"
+            :value="studio.config.features?.llms?.intro ?? ''"
+            placeholder="留空则使用站点描述"
+            @update:value="onLlmsIntro"
+          />
+        </NFormItem>
+        <NFormItem label="页面 canonical">
+          <div class="search-switch-field">
+            <NSwitch :value="seoFlag('perPageMeta')" :disabled="!managedOk()" @update:value="(v: boolean) => onSeoToggle('perPageMeta', v)" />
+            <span class="hint">为每页补 canonical 与 og:url / og:title / og:description（需在基础信息填写站点网址）</span>
+          </div>
+        </NFormItem>
+        <NFormItem label="自动摘要">
+          <div class="search-switch-field">
+            <NSwitch :value="seoFlag('autoDescription')" :disabled="!managedOk()" @update:value="(v: boolean) => onSeoToggle('autoDescription', v)" />
+            <span class="hint">页面未写 description 时，自动提取正文首段（不改动文章文件）</span>
+          </div>
+        </NFormItem>
+        <NFormItem label="sitemap.xml">
+          <div class="search-switch-field">
+            <NSwitch :value="sitemapEnabled()" :disabled="!managedOk()" @update:value="onSitemapToggle" />
+            <span class="hint">构建时生成站点地图，hostname 使用站点网址</span>
+          </div>
+        </NFormItem>
+        <NFormItem v-if="sitemapEnabled()" label="lastmod">
+          <div class="search-switch-field">
+            <NSwitch
+              :value="studio.config.features?.sitemap?.lastmodFromFile === true"
+              :disabled="!managedOk()"
+              @update:value="onLastmodToggle"
+            />
+            <span class="hint">按源文件修改时间补全（无 Git 仓库时的兜底）</span>
           </div>
         </NFormItem>
       </NForm>

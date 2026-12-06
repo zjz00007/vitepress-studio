@@ -4,6 +4,8 @@ import { NAlert, NButton, NCode, NCollapse, NCollapseItem, NModal, createDiscret
 import { api, ApiError } from '../api'
 import { loadAll, navigate, useStudio } from '../store'
 import { columnOptions } from '../lib/columns'
+import { reportSmoke } from '../lib/smoke'
+import MigrateWizardModal from '../components/MigrateWizardModal.vue'
 import type { DiffEntry, ManagedPreviewResponse, ShadowPreviewResponse } from '../../../shared/types'
 
 const studio = useStudio()
@@ -70,7 +72,7 @@ const entries = [
   { key: 'content', icon: icons.edit, title: '写文章', desc: '新增并编辑文档' },
   { key: 'columns', icon: icons.columns, title: '管栏目', desc: '创建栏目与栏目页' },
   { key: 'media', icon: icons.image, title: '传图片', desc: '媒体库统一管理' },
-  { key: 'home', icon: icons.layout, title: '配首页', desc: 'Hero 与特性卡片' },
+  { key: 'theme', icon: icons.layout, title: '配主题', desc: '配色 / 首页 / 页脚' },
   { key: 'build', icon: icons.hammer, title: '构建站点', desc: '生成静态产物' },
   { key: 'backup', icon: icons.database, title: '备份回滚', desc: '查看历史并恢复' }
 ]
@@ -130,6 +132,9 @@ function exitManaged(): void {
   })
 }
 
+// ---------- 迁移接管向导（求值快照 + 混合接管） ----------
+const showMigrateModal = ref(false)
+
 // ---------- 遮蔽键接管：把 config.mts 的字面量键交给 Studio 管理 ----------
 const showShadowModal = ref(false)
 const shadowPreview = ref<ShadowPreviewResponse | null>(null)
@@ -158,7 +163,11 @@ async function confirmShadowApply(): Promise<void> {
       proposed: p.proposed,
       configHash: p.configHash
     })
-    message.success(`已接管 ${p.keys.length} 个字段并写入 studio.config.json（备份 ${res.backupId}）`)
+    const sr = reportSmoke(res.smoke)
+    message.success(
+      `已接管 ${p.keys.length} 个字段并写入 studio.config.json（备份 ${res.backupId}）` + sr.note
+    )
+    if (sr.alert) dialog.error(sr.alert)
     showShadowModal.value = false
     shadowPreview.value = null
     await loadAll()
@@ -200,7 +209,10 @@ function diffValue(v: unknown): string {
         <NButton size="small" type="primary" :loading="shadowBusy" @click="openShadowFlow">
           把这些字段交给 Studio 管理
         </NButton>
-        <span style="font-size: 12px; color: var(--text3)">一键迁移：展示 diff 并自动备份，可随时回滚</span>
+        <NButton v-if="studio.project?.configRelPath" size="small" quaternary @click="showMigrateModal = true">
+          改用迁移接管向导一次吸收全部
+        </NButton>
+        <span style="font-size: 12px; color: var(--text3)">两者都先展示 diff、自动备份，可随时回滚</span>
       </div>
     </NAlert>
 
@@ -208,8 +220,8 @@ function diffValue(v: unknown): string {
       <template v-if="shadowPreview">
         <NAlert type="info" style="margin-bottom: 12px">
           将从 <b>{{ shadowPreview.configRelPath }}</b> 中移除字面量字段
-          <b>{{ shadowPreview.keys.join('、') }}</b>，它们的当前值会并入
-          <b>studio.config.json</b>（Studio 侧已有现成值的字段保留 Studio 的值）。
+          <b>{{ shadowPreview.keys.join('、') }}</b>，它们的当前生效值会并入
+          <b>studio.config.json</b>（一律以站点当前生效值写入，接管前后站点表现不变）。
           移除后 Studio 的可视化配置即可真正生效；写入前自动备份，可在「备份回滚」恢复。
         </NAlert>
         <NAlert v-if="shadowPreview.manual.length > 0" type="warning" style="margin-bottom: 12px">
@@ -217,16 +229,16 @@ function diffValue(v: unknown): string {
           {{ shadowPreview.manual.join('、') }}
         </NAlert>
         <NAlert v-if="shadowPreview.valueChanges.length > 0" type="warning" style="margin-bottom: 12px">
-          以下字段接管后将以 Studio 的现有值生效（Studio 侧已有现成值则保留），站点当前表现会随之变化：
+          以下字段 Studio 侧存有不同值。该值一直被 {{ shadowPreview.configRelPath }} 遮蔽、从未生效，
+          接管后会被站点当前生效值覆盖：
           <div v-for="c in shadowPreview.valueChanges" :key="c.key" style="margin-top: 4px">
-            <b>{{ c.key }}</b>：站点当前「{{ diffValue(c.live) }}」→ 接管后「{{ diffValue(c.studio) }}」
+            <b>{{ c.key }}</b>：Studio 侧「{{ diffValue(c.studio) }}」（未生效）→ 写入「{{ diffValue(c.live) }}」
           </div>
-          <div style="margin-top: 6px; font-size: 12px">若想沿用站点当前值，请先在 Studio 里改成同样内容再接管。</div>
         </NAlert>
 
         <div class="card-sub" style="margin-bottom: 6px">studio.config.json 变更</div>
         <div v-if="shadowPreview.diff.length === 0" style="font-size: 13px; color: var(--text3); margin-bottom: 12px">
-          无变更（这些字段 Studio 侧已存在现成值，将以 Studio 的值生效）
+          无变更（这些字段 Studio 侧已存放的值与站点当前生效值一致）
         </div>
         <div v-else class="shadow-diff">
           <div v-for="d in shadowPreview.diff" :key="d.path" class="shadow-diff-row">
@@ -327,7 +339,23 @@ function diffValue(v: unknown): string {
 
       <!-- 快捷入口 -->
       <div class="card" style="margin-bottom: 0">
-        <div class="card-title">快捷入口</div>
+        <div class="card-title">
+          快捷入口
+          <!--
+            迁移向导原先挤在上面那条 status-line 里（tiny + secondary，夹在「立即接入」和
+            「备份 N 份」之间），接管已有站点的用户根本找不到它。挪到卡片标题栏：
+            标题栏是 flex space-between，按钮固定在右侧，且与其它入口并列。
+          -->
+          <NButton
+            v-if="studio.project?.configRelPath"
+            size="small"
+            type="primary"
+            secondary
+            @click="showMigrateModal = true"
+          >
+            迁移接管向导
+          </NButton>
+        </div>
         <div class="grid g2">
           <button v-for="e in entries" :key="e.key" type="button" class="entry" @click="navigate(e.key)">
             <span class="entry-icon">
@@ -376,6 +404,8 @@ function diffValue(v: unknown): string {
         <NButton type="primary" :loading="managedBusy" @click="confirmManagedEnable">确认启用托管</NButton>
       </div>
     </NModal>
+
+    <MigrateWizardModal v-model:show="showMigrateModal" />
   </div>
 </template>
 

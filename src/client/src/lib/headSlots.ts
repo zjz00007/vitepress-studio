@@ -8,8 +8,13 @@ import type { HeadConfig } from '../../../shared/types'
  *
  *   favicon 站点图标      link[rel~=icon]
  *   share   分享图片      meta[og:image] / meta[twitter:image] / meta[twitter:card]
- *   script  统计与脚本    script
+ *   script  统计与脚本    script（除 JSON-LD 外）
+ *   jsonld  结构化数据    script[type=application/ld+json]
  *   other   其他标签      其余一律原样保留（不认识的绝不动）
+ *
+ * JSON-LD 单独开槽是因为它是**数据不是脚本**：混在「统计与脚本」的 textarea 里，
+ * 用户改统计代码时极易顺手改坏，而且同一个文本框里塞着两种完全不同的语言
+ * （JS 与 JSON），格式化/校验规则也对不上。
  *
  * 分享卡片不再单独配置标题 / 描述 / 内容类型 / 卡片样式：抓取不到 og:title、
  * og:description 时各平台会回退到 VitePress 自动生成的 <title> 与
@@ -20,7 +25,10 @@ import type { HeadConfig } from '../../../shared/types'
  * 占据原首个位置，新增条目追加到末尾 —— diff 结果可预测。
  */
 
-export type SlotId = 'favicon' | 'share' | 'script' | 'keywords' | 'other'
+export type SlotId = 'favicon' | 'share' | 'script' | 'jsonld' | 'keywords' | 'other'
+
+/** JSON-LD 结构化数据的 script type */
+export const JSONLD_TYPE = 'application/ld+json'
 
 /** 分享槽位真正托管的 key；其余 og:* / twitter:* 落到 other，仍可见可编辑 */
 const SHARE_KEYS = new Set(['og:image', 'twitter:image', 'twitter:card'])
@@ -57,12 +65,24 @@ export function slotOf(entry: HeadConfig): SlotId {
     const key = property || name
     if (SHARE_KEYS.has(key)) return 'share'
   }
-  if (tag === 'script') return 'script'
+  if (tag === 'script') {
+    // 必须先判 type：JSON-LD 是结构化数据，混进统计脚本 textarea 会一起被改坏
+    const type = String(a.type ?? '').toLowerCase()
+    if (type === JSONLD_TYPE) return 'jsonld'
+    return 'script'
+  }
   return 'other'
 }
 
 export function partition(head: HeadConfig[]): Record<SlotId, HeadConfig[]> {
-  const out: Record<SlotId, HeadConfig[]> = { favicon: [], share: [], script: [], keywords: [], other: [] }
+  const out: Record<SlotId, HeadConfig[]> = {
+    favicon: [],
+    share: [],
+    script: [],
+    jsonld: [],
+    keywords: [],
+    other: []
+  }
   for (const e of head) out[slotOf(e)].push(e)
   return out
 }
@@ -169,12 +189,13 @@ function attrString(a: Record<string, string>): string {
     .join('')
 }
 
-/** script 槽位 → 可直接编辑的源码文本（供 textarea 展示） */
+/** script 槽位 → 可直接编辑的源码文本（供 textarea 展示）；JSON-LD 不属于这里 */
 export function serializeScripts(entries: HeadConfig[]): string {
   const out: string[] = []
   for (const e of entries) {
     if (String(e[0] ?? '').toLowerCase() !== 'script') continue
     const a = attrsOf(e)
+    if (String(a.type ?? '').toLowerCase() === JSONLD_TYPE) continue
     const open = `<script${attrString(a)}`
     out.push(a.src ? `${open}></script>` : `${open}>${bodyOf(e)}</script>`)
   }
@@ -209,6 +230,88 @@ export function parseScriptSnippets(text: string): HeadConfig[] {
   }
   if (!out.length && text.trim()) out.push(['script', {}, text.trim()])
   return out
+}
+
+// ---------- 结构化数据（JSON-LD）：整段文本 <-> HeadConfig[] ----------
+
+/** JSON-LD 槽位 → 可直接编辑的源码文本（多段之间换行分隔） */
+export function serializeJsonLd(entries: HeadConfig[]): string {
+  const blocks: string[] = []
+  for (const e of entries) {
+    const body = bodyOf(e).trim()
+    if (body) blocks.push(body)
+  }
+  return blocks.join('\n')
+}
+
+/**
+ * 把「多个顶层 JSON 值首尾相接地拼在一起」的文本按顶层边界切开。
+ * 必须自己扫：JSON 里的 `{` `}` 可能出现在字符串里，按大括号计数会被带偏。
+ */
+function splitTopLevel(text: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let inStr = false
+  let esc = false
+  let start = -1
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') {
+      inStr = true
+      continue
+    }
+    if (c === '{' || c === '[') {
+      if (depth === 0) start = i
+      depth++
+      continue
+    }
+    if (c === '}' || c === ']') {
+      depth--
+      if (depth === 0 && start >= 0) {
+        out.push(text.slice(start, i + 1))
+        start = -1
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * 解析用户粘贴的 JSON-LD 文本。**返回 null 表示非法 —— 调用方必须据此拒绝写入**，
+ * 否则一个手滑的半截括号就把线上结构化数据清空了（搜索引擎排名直接掉）。
+ *
+ * 校验但不重新序列化：存回去的是原文，diff 才可预测（不会一打开编辑器就冒出
+ * 一堆「格式被改写」的假变更）。空文本 → 空数组（清空是合法操作）。
+ */
+export function parseJsonLd(text: string): HeadConfig[] | null {
+  const t = text.trim()
+  if (!t) return []
+  const parts = splitTopLevel(t)
+  if (!parts.length) return null
+  // 切分必须覆盖全文：中间夹了非 JSON 的字符要报错，不能静默丢掉
+  const strip = (s: string): string => s.replace(/\s+/g, '')
+  if (strip(parts.join('')) !== strip(t)) return null
+
+  const out: HeadConfig[] = []
+  for (const p of parts) {
+    let v: unknown
+    try {
+      v = JSON.parse(p)
+    } catch {
+      return null
+    }
+    const arr = Array.isArray(v) ? v : [v]
+    // JSON-LD 顶层必须是对象或对象数组；字符串/数字/null 都不是
+    if (!arr.length || !arr.every((o) => typeof o === 'object' && o !== null)) return null
+    out.push(['script', { type: JSONLD_TYPE }, p])
+  }
+  return out.length ? out : null
 }
 
 // ---------- 路径工具 ----------

@@ -14,6 +14,7 @@ import ProjectView from './views/ProjectView.vue'
 import SetupWizardView from './views/SetupWizardView.vue'
 import { discardChanges, loadAll, markDirty, onSaved, refreshProject, useStudio, cleanConfig, registerConfigActions } from './store'
 import { api, ApiError } from './api'
+import { reportSmoke } from './lib/smoke'
 import type { DiffEntry } from '../../shared/types'
 
 // 菜单视图按需加载：首屏只加载概览页，其余视图进入时再下载对应 chunk。
@@ -26,7 +27,7 @@ const MediaView = defineAsyncComponent(() => import('./views/MediaView.vue'))
 const ContentView = defineAsyncComponent(() => import('./views/ContentView.vue'))
 const ColumnView = defineAsyncComponent(() => import('./views/ColumnView.vue'))
 const PostEditorView = defineAsyncComponent(() => import('./views/PostEditorView.vue'))
-const HomeConfigView = defineAsyncComponent(() => import('./views/HomeConfigView.vue'))
+const ThemeView = defineAsyncComponent(() => import('./views/ThemeView.vue'))
 const BuildView = defineAsyncComponent(() => import('./views/BuildView.vue'))
 const DiffPreviewModal = defineAsyncComponent(() => import('./components/DiffPreviewModal.vue'))
 
@@ -99,8 +100,8 @@ const menuGroups: MenuGroup[] = [
     label: '站点',
     items: [
       { key: 'site', label: '站点配置', icon: icons.settings },
-      { key: 'home', label: '首页配置', icon: icons.layout },
-      { key: 'nav', label: '导航结构', icon: icons.menu }
+      { key: 'nav', label: '导航配置', icon: icons.menu },
+      { key: 'theme', label: '主题管理', icon: icons.layout }
     ]
   },
   {
@@ -121,7 +122,7 @@ const viewMap: Record<string, Component> = {
   columns: ColumnView,
   content: ContentView,
   'post-editor': PostEditorView,
-  home: HomeConfigView,
+  theme: ThemeView,
   media: MediaView,
   build: BuildView,
   deploy: DeployView,
@@ -133,10 +134,10 @@ const viewMeta: Record<string, { title: string; desc: string }> = {
   project: { title: '项目概览', desc: '站点状态与常用操作入口' },
   content: { title: '内容管理', desc: '文章列表、新增、编辑与发布（CMS 模式）' },
   columns: { title: '栏目管理', desc: '以传统 CMS 方式创建栏目、绑定中文栏目名' },
-  home: { title: '首页配置', desc: '维护 docs/index.md 的 Hero 主视觉与 Features 特性卡片' },
+  theme: { title: '主题管理', desc: '主题外观与配色、官方首页、首页区块、富页脚（备案信息）' },
   media: { title: '媒体资源', desc: '统一管理站点图片，支持分类与引用路径复制' },
   site: { title: '站点配置', desc: '全局站点参数与主题行为，修改后需保存确认' },
-  nav: { title: '导航结构', desc: '管理顶部导航与各栏目侧边栏，拖拽调整顺序' },
+  nav: { title: '导航配置', desc: '管理顶部导航与各栏目侧边栏，拖拽调整顺序' },
   build: { title: '构建发布', desc: '静态构建、产物统计与日志' },
   deploy: { title: '部署配置', desc: '生成 GitHub Pages / Vercel / Netlify 部署配置，FTP 发布指引' },
   backup: { title: '备份管理', desc: '写入前自动备份，支持一键回滚' },
@@ -210,6 +211,8 @@ interface SaveFlowState {
   managedContent: string | null
   managedTarget: string | null
   managedRevertContent: string | null
+  /** 写盘 + 冒烟构建进行中（约 10~30s）：锁住确认按钮 */
+  saving: boolean
 }
 
 const saveFlow = ref<SaveFlowState>({
@@ -222,7 +225,8 @@ const saveFlow = ref<SaveFlowState>({
   injectReason: null,
   managedContent: null,
   managedTarget: null,
-  managedRevertContent: null
+  managedRevertContent: null,
+  saving: false
 })
 
 async function prepareInjectPreview(): Promise<void> {
@@ -295,6 +299,8 @@ async function openSaveFlow(): Promise<void> {
 }
 
 async function confirmSave(attach: AttachChoice): Promise<void> {
+  if (saveFlow.value.saving) return
+  saveFlow.value.saving = true
   try {
     const res = await api.applyConfig({
       config: cleanConfig(studio.config),
@@ -310,10 +316,13 @@ async function confirmSave(attach: AttachChoice): Promise<void> {
     onSaved(cfg.hash, res.injected, cfg.mode)
     if (attach !== 'none') void refreshProject()
     saveFlow.value.visible = false
+    const sr = reportSmoke(res.smoke)
     message.success(
       '配置已保存' +
-        (attach === 'inject' ? '，config.mts 入口已注入' : attach === 'managed' ? '，托管模式已启用' : '')
+        (attach === 'inject' ? '，config.mts 入口已注入' : attach === 'managed' ? '，托管模式已启用' : '') +
+        sr.note
     )
+    if (sr.alert) dialog.error(sr.alert)
     if (attach === 'inject') {
       message.info('后续修改将只写入 studio.config.json，不再触碰 config.mts', { duration: 6000 })
     }
@@ -327,6 +336,8 @@ async function confirmSave(attach: AttachChoice): Promise<void> {
     } else {
       message.error((e as Error).message)
     }
+  } finally {
+    saveFlow.value.saving = false
   }
 }
 
@@ -458,6 +469,7 @@ function goMenu(key: string): void {
       :managed-content="saveFlow.managedContent"
       :managed-target="saveFlow.managedTarget"
       :managed-revert="!!saveFlow.managedRevertContent"
+      :busy="saveFlow.saving"
       @confirm="confirmSave"
       @force-overwrite="forceOverwrite"
     />

@@ -125,6 +125,138 @@ export interface NotFoundConfig {
   linkText?: string
 }
 
+/** llms.txt 自动生成（GEO：构建结束输出 dist/llms.txt，供 AI 搜索引擎引用） */
+export interface LlmsFeatureConfig {
+  enabled?: boolean
+  /** 顶部简介段；缺省用站点 description */
+  intro?: string
+}
+
+/** 页面级 SEO 增强（托管包装注入 transform 钩子实现） */
+export interface SeoFeatureConfig {
+  /** 每页自动补 canonical / og:url / og:title / og:description / twitter:url（依赖 siteUrl） */
+  perPageMeta?: boolean
+  /** 页面 frontmatter 缺 description 时，从正文首段自动提取 */
+  autoDescription?: boolean
+}
+
+/** sitemap 自动生成（hostname 取 siteUrl；lastmod 按源文件 mtime 补全，适配无 git 环境） */
+export interface SitemapFeatureConfig {
+  enabled?: boolean
+  lastmodFromFile?: boolean
+}
+
+/** Studio 原生站点功能（仅托管模式生效：包装文件内置运行时按此字段启用构建钩子） */
+export interface StudioFeatures {
+  llms?: LlmsFeatureConfig
+  seo?: SeoFeatureConfig
+  sitemap?: SitemapFeatureConfig
+}
+
+// ---------- 主题管理（内置预设皮肤，仅官方默认主题） ----------
+
+/** 内置主题预设 id（'default' = 官方原样，不改色） */
+export type ThemePresetId = 'default' | 'ocean' | 'forest' | 'violet' | 'rose' | 'amber'
+
+/** 品牌主色：light 用于浅色模式、dark 用于深色模式，'#rrggbb' */
+export interface ThemeBrand {
+  light: string
+  dark: string
+}
+
+/** Studio 富页脚的单条链接 */
+export interface ThemeFooterLink {
+  text: string
+  link: string
+  target?: string
+}
+
+/**
+ * Studio 富页脚（经生成的主题文件渲染进 layout-bottom 插槽）。
+ * 启用后生成 CSS 隐藏原生 .VPFooter，避免双页脚。
+ * 仅当项目无自定义主题（themeState=free/studio）时可用。
+ */
+export interface StudioFooterConfig {
+  enabled?: boolean
+  logo?: ThemeableImage
+  copyright?: string
+  /** ICP 备案号文本（如 陕ICP备xxxxxx号），自动链接 beian.miit.gov.cn */
+  icp?: string
+  /** 公安备案完整文本（如「陕公网安备 61040402000129 号」），自动配官方图标并链接公安备案官网 */
+  policeCode?: string
+  links?: ThemeFooterLink[]
+}
+
+/** 首页区块：CTA 横幅 */
+export interface HomeCtaBlock {
+  type: 'cta'
+  title: string
+  description?: string
+  primaryText?: string
+  primaryLink?: string
+  secondaryText?: string
+  secondaryLink?: string
+}
+
+/** 首页区块：链接卡片组（图标/标题/描述/链接，类似 ToolCards） */
+export interface HomeCardItem {
+  icon?: string
+  title: string
+  details?: string
+  link?: string
+}
+
+export interface HomeCardsBlock {
+  type: 'cards'
+  title?: string
+  items: HomeCardItem[]
+}
+
+/** 首页区块：图片墙（图 + 可选链接） */
+export interface HomeGalleryItem {
+  image: string
+  alt?: string
+  link?: string
+}
+
+export interface HomeGalleryBlock {
+  type: 'gallery'
+  title?: string
+  items: HomeGalleryItem[]
+}
+
+export type HomeBlock = HomeCtaBlock | HomeCardsBlock | HomeGalleryBlock
+
+// ---------- 广告位（生成态主题 #aside-ads-before，与官方 Carbon Ads 并存） ----------
+
+/** 自定义广告卡片：渲染在文档页右侧目录下方，官方 Carbon Ads 卡片在其下方 */
+export interface StudioAdItem {
+  /** 站点绝对路径（/images/xxx）或完整 https URL；建议本地上传避免外链图床失效 */
+  image?: string
+  /** 标题（同时作为图片 alt 与无障碍标签） */
+  title: string
+  description?: string
+  /** 外链自动 rel="sponsored noopener noreferrer" target="_blank" */
+  link?: string
+}
+
+export interface StudioAdsConfig {
+  enabled?: boolean
+  items?: StudioAdItem[]
+}
+
+/** studio.config.json 的 theme 字段（Studio 主题定制层，非 VitePress 原生键） */
+export interface StudioThemeConfig {
+  preset?: ThemePresetId
+  /** 缺省取预设 brand；'default' 预设且无 brand = 不改色 */
+  brand?: ThemeBrand
+  footer?: StudioFooterConfig
+  /** 数组顺序即渲染顺序（拖拽用 __uid，cleanConfig 已剥离） */
+  homeBlocks?: HomeBlock[]
+  /** 自定义广告位（仅 Studio 生成态主题可用；custom 态降级） */
+  ads?: StudioAdsConfig
+}
+
 /** studio.config.json 顶层结构（Studio 可视化管理的字段子集） */
 export interface StudioConfig {
   title?: string
@@ -147,6 +279,10 @@ export interface StudioConfig {
   lastUpdated?: boolean
   /** 栏目中文名映射：key 为栏目目录路由名（如 guide），value.label 为中文显示名 */
   columns?: Record<string, { label: string }>
+  /** Studio 原生站点功能（llms.txt / SEO 增强 / sitemap），仅托管模式生效 */
+  features?: StudioFeatures
+  /** Studio 主题定制层（预设/品牌色/富页脚/首页区块），见「主题管理」 */
+  theme?: StudioThemeConfig
   themeConfig?: ThemeConfig
 }
 
@@ -168,7 +304,8 @@ export interface ThemeConfig {
   externalLinkIcon?: boolean
   /** 多语言切换时是否改写 URL 路径 */
   i18nRouting?: boolean
-  carbonAds?: { code: string; placement: string }
+  /** VitePress 原生 Carbon Ads；format 需 VitePress 1.6.4 之后的版本才消费（本机 1.6.4 忽略） */
+  carbonAds?: { code: string; placement: string; format?: 'classic' | 'responsive' | 'cover' }
   /** 主题内置界面文案翻译（lang 不会自动翻译默认主题文案，需显式覆盖） */
   docFooter?: { prev?: string | false; next?: string | false }
   darkModeSwitchLabel?: string
@@ -205,6 +342,13 @@ export interface ProjectInfo {
   wrapperPath: string | null
   /** 当前接入模式（由文件系统状态推导） */
   attachMode: StudioAttachMode
+  /**
+   * 主题目录状态：free=无 .vitepress/theme 或仅含 Studio 生成文件（可生成主题文件）；
+   * studio=Studio 主题入口在位；custom=用户自有主题文件（高级主题功能降级为仅配色注入）
+   */
+  themeState: 'free' | 'studio' | 'custom'
+  /** Studio 已生成的主题文件（相对项目根 POSIX 路径，来自 manifest） */
+  studioThemeFiles: string[]
   /** Markdown 文档数量（不含 index.md） */
   pageCount: number
   isVitePressProject: boolean
@@ -321,6 +465,8 @@ export interface ConfigPreviewResponse {
   files: string[]
   /** 磁盘配置与 baseHash 不一致时为 true（外部已被修改） */
   conflict: boolean
+  /** 主题文件同步规划（apply 时将生成/删除的文件，纯预览不落盘） */
+  themeSummary?: ThemeSyncResult
 }
 
 export interface ConfigApplyRequest {
@@ -339,6 +485,22 @@ export interface ConfigApplyResponse {
   backupId: string | null
   injected: boolean
   mode: StudioAttachMode
+  /** 写盘后的冒烟构建结果 */
+  smoke?: SmokeResult
+  /** 主题文件同步结果（apply 写盘后执行 syncThemeFiles） */
+  theme?: ThemeSyncResult
+}
+
+/**
+ * 主题文件同步结果。free 态生成 .vitepress/theme/ 文件全集；
+ * custom 态只产出 .vitepress/.studio/theme-palette.css 供托管 runtime 注入 head。
+ * skipped 说明为何未同步（如 themeState=custom 且勾了区块/页脚）。
+ */
+export interface ThemeSyncResult {
+  created: string[]
+  updated: string[]
+  removed: string[]
+  skipped?: string
 }
 
 export interface InjectPreviewResponse {
@@ -490,6 +652,23 @@ export interface BuildStatusResponse {
   stats: BuildStats | null
 }
 
+/**
+ * 配置类写操作写盘后的冒烟构建结果：立刻跑一次 `vitepress build`，
+ * 让「配置改坏了」在保存现场就报出来，而不是等用户下次手动构建才发现。
+ * 成败只看退出码（与 BuildStatus 一致）；logTail 只回尾部，完整日志去「构建发布」看。
+ */
+export interface SmokeResult {
+  /** passed=退出码 0；failed=非 0 或进程起不来；timeout=超过 240s 仍在跑；skipped=已有构建在进行 */
+  state: 'passed' | 'failed' | 'timeout' | 'skipped'
+  /** 从触发到拿到结果的耗时（skipped 为 0） */
+  durationMs: number
+  exitCode?: number | null
+  /** state=skipped 时的说明 */
+  reason?: string
+  /** 失败时的日志尾部，供保存弹窗直接展示 */
+  logTail: string[]
+}
+
 export interface DiagnosticItem {
   severity: 'error' | 'warning' | 'info'
   kind: 'broken-link' | 'missing-title' | 'missing-description' | 'invalid-frontmatter'
@@ -624,13 +803,14 @@ export interface ManagedDisableResponse {
 export interface ShadowPreviewResponse {
   /** 将从配置文件中移除的顶层字面量键 */
   keys: string[]
-  /** 其中会写入 studio.config.json 的键（Studio 已有值的不覆盖） */
+  /** 其中会写入 studio.config.json 的键（一律以站点当前生效值写入） */
   adopted: string[]
   /** 值含函数等无法序列化内容、保留在原文件需手动处理的键 */
   manual: string[]
   /**
-   * 接管后会以 Studio 现有值生效、且与站点当前生效值不同的键。
-   * studio.config.json 的 diff 里看不到这些（它本来就没变），必须单独提示。
+   * Studio 侧存有、但从未生效（被 config.mts 遮蔽）且与当前生效值不同的键。
+   * 接管后会被生效值覆盖 —— 这条改动在 studio.config.json 的 diff 里能看到，
+   * 单独提示是为了让用户明白 Studio 那个旧值去哪了。
    */
   valueChanges: Array<{ key: string; live: unknown; studio: unknown }>
   /** studio.config.json 的变更 diff */
@@ -663,6 +843,111 @@ export interface ShadowApplyResponse {
   mode: StudioAttachMode
   /** 接管后的剩余遮蔽键 */
   shadowedKeys: string[]
+  /** 写盘后的冒烟构建结果 */
+  smoke?: SmokeResult
+}
+
+// ---------- 迁移接管（把已有站点的核心数据吸收进 Studio，混合接管） ----------
+
+/** 可接管键（含动态生成标记） */
+export interface MigrateKeyItem {
+  key: string
+  /** 值由运行时计算生成（如函数产出的侧边栏）：接管后冻结为静态快照，需用户确认 */
+  dynamic: boolean
+  /** 当前值摘要（展示用，已截断） */
+  summary: string
+}
+
+export interface MigrateManualItem {
+  key: string
+  reason: string
+}
+
+export interface MigrateKeepItem {
+  key: string
+  /** hook=构建钩子/函数值；unsupported=Studio 暂不管理的键 */
+  kind: 'hook' | 'unsupported'
+  note: string
+}
+
+export interface MigrateFeaturesHint {
+  /** 检测到手写 llms 生成逻辑，建议开启 features.llms */
+  llms: boolean
+  /** 检测到 transformPageData/transformHead，建议开启 features.seo */
+  seo: boolean
+  /** 检测到手写 sitemap 配置，建议开启 features.sitemap */
+  sitemap: boolean
+}
+
+/**
+ * 混合接管的合并入口方式：
+ * managed=生成/沿用托管包装；injected=config 里已有 ...studioConfig 合并行；inject=本次写入时补上注入行。
+ * 三者都没有时 studio.config.json 不会被读到，接管的键会凭空失效，因此必须落到其中之一。
+ */
+export type MigrateAttachMode = 'managed' | 'injected' | 'inject'
+
+export interface MigratePreviewRequest {
+  /** 本次要接管的键（缺省 = 全部可接管键） */
+  keys?: string[]
+  /** 用户勾选开启的 features（写入 proposed） */
+  features?: StudioFeatures
+  enableManaged?: boolean
+}
+
+export interface MigratePreviewResponse {
+  /** esbuild/import 求值快照是否成功；false 时只有 reason 有意义 */
+  evaluated: boolean
+  /** 求值方式：esbuild=完整快照（含动态计算键）；import=Node 原生加载（仅托管键） */
+  method?: 'esbuild' | 'import'
+  reason?: string
+  /** 全部可接管键（勾选状态由前端维护） */
+  adopt: MigrateKeyItem[]
+  /** 本次选择接管并成功从源码剥离的键（after/proposed/diff 均以此为准） */
+  selected: string[]
+  /** Studio 管理但无法安全剥离/序列化的键 */
+  manual: MigrateManualItem[]
+  /** 不接管、保留在 config.mts 继续生效的键 */
+  keep: MigrateKeepItem[]
+  featuresHint: MigrateFeaturesHint
+  /** Studio 版会被用户已有实现顶掉/跳过的能力（勾了也不产生新效果，如实告知） */
+  featuresOwned: MigrateFeaturesHint
+  /** 从侧边栏/导航推导出的栏目中文名播种（不覆盖 Studio 已有条目） */
+  columnsSeed: Record<string, { label: string }>
+  configRelPath: string
+  before: string
+  after: string
+  configHash: string
+  proposed: StudioConfig
+  diff: DiffEntry[]
+  canManage: boolean
+  alreadyManaged: boolean
+  enableManaged: boolean
+  /** 本次写入将建立的合并入口（决定 studio.config.json 是否会被读到） */
+  attachMode: MigrateAttachMode
+  /** 无法建立任何合并入口时的原因；非空时禁止执行迁移 */
+  attachError?: string
+  /** 将生成的托管包装内容（enableManaged 时返回） */
+  wrapperContent?: string
+}
+
+export interface MigrateApplyRequest {
+  keys: string[]
+  after: string
+  proposed: StudioConfig
+  configHash: string
+  enableManaged: boolean
+}
+
+export interface MigrateApplyResponse {
+  ok: boolean
+  /** 本次写入建立的合并入口（回滚时若为 inject，需注意注入行已并入该备份） */
+  attachMode?: MigrateAttachMode
+  backupId: string
+  hash: string
+  mode: StudioAttachMode
+  shadowedKeys: string[]
+  /** 写盘后的冒烟构建结果 */
+  smoke?: SmokeResult
 }
 
 // ---------- 初始化向导 ----------
@@ -707,7 +992,22 @@ export interface SetupStatusResponse {
   finishedAt: string | null
 }
 
+/** 初始化向导完成后，把脚手架生成的配置自动播种进 Studio 的结果 */
+export interface SetupSeedResult {
+  /** 是否真的写入了 studio.config.json 并建立了合并入口 */
+  changed: boolean
+  /** 已从原生配置剥离、交给 Studio 管理的键 */
+  keys: string[]
+  /** 最终生效的接入方式 */
+  attachMode: StudioAttachMode
+  /** 写前备份 id（回滚用） */
+  backupId: string | null
+  /** 未自动接管的原因（不阻断进入后台，用户仍可手动接管） */
+  reason?: string
+}
+
 export interface SetupRecheckResponse {
   ok: boolean
   info: ProjectInfo
+  seeded?: SetupSeedResult
 }

@@ -27,6 +27,8 @@ const props = defineProps<{
   managedTarget: string | null
   /** 切换/接入托管时是否同时还原 config.mts 的既有注入 */
   managedRevert: boolean
+  /** 保存进行中（写盘 + 冒烟构建，约 10~30s）：锁住确认按钮，避免重复提交 */
+  busy?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -63,6 +65,7 @@ const diffText = computed(() =>
 )
 
 function onConfirm(attach: AttachChoice): void {
+  if (props.busy) return
   if (props.conflict) {
     dialog.warning({
       title: '配置已被外部修改',
@@ -139,8 +142,10 @@ function onConfirm(attach: AttachChoice): void {
         </NAlert>
         <NCode v-if="injectContent" :code="injectContent" language="ts" style="font-size: 12px" />
         <div class="row" style="gap: 8px; margin-top: 12px">
-          <NButton type="primary" @click="onConfirm('inject')">保存并注入 config.mts</NButton>
-          <NButton @click="onConfirm('none')">仅保存 studio.config.json</NButton>
+          <NButton type="primary" :loading="busy" :disabled="busy" @click="onConfirm('inject')">
+            保存并注入 config.mts
+          </NButton>
+          <NButton :disabled="busy" @click="onConfirm('none')">仅保存 studio.config.json</NButton>
         </div>
       </NCollapseItem>
 
@@ -149,13 +154,21 @@ function onConfirm(attach: AttachChoice): void {
         <NAlert type="warning" title="无法自动接入 config.mts">
           <div style="white-space: pre-wrap; font-size: 12px">{{ injectReason }}</div>
         </NAlert>
-        <NButton style="margin-top: 12px" type="primary" @click="onConfirm('none')">仅保存 studio.config.json</NButton>
+        <NButton
+          style="margin-top: 12px"
+          type="primary"
+          :loading="busy"
+          :disabled="busy"
+          @click="onConfirm('none')"
+        >
+          仅保存 studio.config.json
+        </NButton>
       </NCollapseItem>
     </NCollapse>
 
     <div v-if="attachMode === 'none' && !injectReason" class="modal-actions">
-      <NButton @click="emit('update:show', false)">取消</NButton>
-      <NButton type="primary" @click="onConfirm('none')">确认保存</NButton>
+      <NButton :disabled="busy" @click="emit('update:show', false)">取消</NButton>
+      <NButton type="primary" :loading="busy" :disabled="busy" @click="onConfirm('none')">确认保存</NButton>
     </div>
   </NModal>
 </template>

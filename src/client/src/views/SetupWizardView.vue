@@ -11,7 +11,13 @@ import {
 } from 'naive-ui'
 import { api } from '../api'
 import { loadAll, useStudio } from '../store'
-import type { PackageManagerInfo, SetupEnvResponse, SetupOptions, SetupStatusResponse } from '../../../shared/types'
+import type {
+  PackageManagerInfo,
+  SetupEnvResponse,
+  SetupOptions,
+  SetupSeedResult,
+  SetupStatusResponse
+} from '../../../shared/types'
 
 const studio = useStudio()
 const { message } = createDiscreteApi(['message'])
@@ -116,6 +122,7 @@ async function scrollLogs(): Promise<void> {
 
 // ---------- 步骤 5：完成 / 重新检测 ----------
 const recheckOk = ref<boolean | null>(null)
+const seeded = ref<SetupSeedResult | null>(null)
 
 async function finish(): Promise<void> {
   step.value = 'done'
@@ -126,8 +133,15 @@ async function recheck(): Promise<void> {
   try {
     const res = await api.setupRecheck()
     recheckOk.value = res.ok
+    seeded.value = res.seeded ?? null
     if (res.ok) {
-      message.success('项目已识别，正在进入后台…')
+      if (res.seeded?.changed) {
+        message.success(`配置已自动接管（${res.seeded.keys.join('、')}），可直接可视化修改`)
+      } else if (res.seeded?.reason) {
+        message.warning(`配置自动接管未完成：${res.seeded.reason}；仍可在项目概览手动接管`)
+      } else {
+        message.success('项目已识别，正在进入后台…')
+      }
       await loadAll()
     }
   } catch (e) {
@@ -277,7 +291,11 @@ onBeforeUnmount(() => {
       <div v-else class="card">
         <div class="card-title">完成</div>
         <template v-if="recheckOk">
-          <NAlert type="success" title="项目已就绪" style="margin-bottom: 12px">
+          <NAlert v-if="seeded?.changed" type="success" title="项目已就绪，配置已自动接管" style="margin-bottom: 12px">
+            已将脚手架的 {{ seeded.keys.join('、') }} 交给 Studio 管理并建立托管入口，进入后台即可直接改配置；
+            {{ seeded.attachMode === 'managed' ? '托管入口是独立包装文件' : '原生配置已加入 Studio 合并入口' }}，写前已备份，可随时回滚。
+          </NAlert>
+          <NAlert v-else type="success" title="项目已就绪" style="margin-bottom: 12px">
             正在进入管理后台…（如未自动跳转请刷新页面）
           </NAlert>
         </template>

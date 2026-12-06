@@ -4,6 +4,8 @@ import {
   replaceSlot,
   serializeScripts,
   parseScriptSnippets,
+  serializeJsonLd,
+  parseJsonLd,
   detectTrackingIds,
   replaceTrackingId,
   rebaseShareUrls,
@@ -89,7 +91,7 @@ eq('换 favicon 不碰 other', replaceSlot(mixed, 'favicon', [['link', { rel: 'i
 eq(
   '分区计数',
   Object.fromEntries(Object.entries(partition(mixed)).map(([k, v]) => [k, v.length])),
-  { favicon: 1, share: 0, script: 0, keywords: 1, other: 1 }
+  { favicon: 1, share: 0, script: 0, jsonld: 0, keywords: 1, other: 1 }
 )
 
 console.log('7) 路径工具')
@@ -97,6 +99,51 @@ eq('withBase 补前缀', withBase('/images/a.png', '/docs/'), '/docs/images/a.pn
 eq('withBase 已含前缀', withBase('/docs/a.png', '/docs/'), '/docs/a.png')
 eq('toAbsolute 无域名原样', toAbsolute('/a.png', ''), '/a.png')
 eq('toAbsolute 拼域名', toAbsolute('/a.png', 'https://x.com'), 'https://x.com/a.png')
+
+console.log('8) JSON-LD 独立槽位（结构化数据 ≠ 统计脚本）')
+const LD = '{"@context":"https://schema.org","@type":"Organization"}'
+const ldEntry: HeadConfig = ['script', { type: 'application/ld+json' }, LD]
+eq('JSON-LD 归 jsonld', slotOf(ldEntry), 'jsonld')
+eq('普通 script 仍归 script', slotOf(['script', {}, 'gtag()']), 'script')
+eq(
+  'type 大小写不敏感',
+  slotOf(['script', { type: 'Application/LD+JSON' }, LD]),
+  'jsonld'
+)
+eq(
+  'partition 把两者分开',
+  [partition([ldEntry, ['script', {}, 'x()']]).jsonld.length, partition([ldEntry, ['script', {}, 'x()']]).script.length],
+  [1, 1]
+)
+
+eq('多段顶层 JSON 切成两条', parseJsonLd('{"@type":"A"}\n{"@type":"B"}')?.length, 2)
+eq(
+  '字符串里的括号不被误切',
+  parseJsonLd('{"@type":"WebPage","name":"a } b { c"}')?.length,
+  1
+)
+
+// 存原文而不是重新序列化：否则一打开编辑器就冒出一堆「格式被改写」的假 diff
+const ldText = '{\n  "@context": "https://schema.org",\n  "@type": "Organization"\n}'
+eq('往返一致（存原文，不重新格式化）', serializeJsonLd(parseJsonLd(ldText) ?? []), ldText)
+
+eq('空文本 → 空数组（清空是合法操作）', parseJsonLd('   '), [])
+eq('半截括号 → null（调用方据此拒绝写入）', parseJsonLd('{"@type": "Organization"'), null)
+eq('对象之间夹非 JSON 字符 → null（不静默丢弃）', parseJsonLd('{"a":1} oops {"b":2}'), null)
+eq('顶层字符串不是 JSON-LD → null', parseJsonLd('"just a string"'), null)
+eq('顶层数组元素必须是对象 → null', parseJsonLd('["a","b"]'), null)
+
+const withLd: HeadConfig[] = [ldEntry, ['script', { src: 'https://x.com/a.js' }]]
+eq(
+  'serializeScripts 不再输出 JSON-LD',
+  serializeScripts(withLd),
+  '<script src="https://x.com/a.js"></script>'
+)
+eq(
+  '换统计脚本不碰 JSON-LD（改 analytics 不能改坏结构化数据）',
+  replaceSlot(withLd, 'script', [['script', {}, 'new()']]),
+  [ldEntry, ['script', {}, 'new()']]
+)
 
 if (failed) {
   console.log(`\n${failed} 项失败`)

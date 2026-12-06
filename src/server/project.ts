@@ -2,6 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ProjectInfo, StudioAttachMode } from '../shared/types.js'
 import { configDirUsable, findWrapper, wrapperAbsPath, wrapperExtFor } from './managed.js'
+import { detectShadowedConfigKeys } from './adopt.js'
+import { STUDIO_MANAGED_KEYS } from './studioConfig.js'
+import { detectThemeState, readThemeManifest } from './theme.js'
+
+/** 重新导出：常量本体已移到 studioConfig.ts（避免 project ↔ adopt 模块环），此处保持既有引用可用 */
+export { STUDIO_MANAGED_KEYS }
 
 const CONFIG_CANDIDATES = ['config.mts', 'config.mt', 'config.ts', 'config.mjs', 'config.js', 'config.json']
 const FLAT_CONFIG_RE = /^config\.(js|ts|mjs|mts)$/
@@ -145,6 +151,8 @@ export function detectProject(root: string): DetectResult {
     canManage,
     wrapperPath,
     attachMode: 'none',
+    themeState: vitepressDir ? detectThemeState(vitepressDir) : 'free',
+    studioThemeFiles: vitepressDir ? (readThemeManifest(vitepressDir)?.files ?? []) : [],
     pageCount: countPages(path.join(root, srcDirRel)),
     isVitePressProject: Boolean(vitepressDir),
     shadowedKeys: []
@@ -215,19 +223,17 @@ function findVitepressDirs(root: string): string[] {
  * requireMarker：注入模式下仅当文件确实引用了 studio.config.json 才检测；
  * 托管模式下用户配置不含该引用但同样会遮蔽，传 false 跳过该前提。
  */
-export const STUDIO_MANAGED_KEYS = [
-  'title', 'titleTemplate', 'description', 'lang', 'base', 'siteUrl',
-  'head', 'cleanUrls', 'ignoreDeadLinks', 'appearance', 'lastUpdated',
-  'themeConfig', 'locales'
-]
-
 export function detectShadowedKeys(configAbsPath: string, opts?: { requireMarker?: boolean }): string[] {
   try {
     const content = fs.readFileSync(configAbsPath, 'utf-8')
     if (opts?.requireMarker !== false && !content.includes('studio.config.json')) return []
+    // 用分词器定位配置对象的直接属性，避免正则命中注释、类型标注、正则字面量里的同名文本
+    // （实测 titleTemplate / title / description 都曾被误报，点开却提示「写法无法安全识别」）
+    const scanned = detectShadowedConfigKeys(content, STUDIO_MANAGED_KEYS)
+    if (scanned.parsed) return scanned.keys
+    // 定位不到配置对象（写法特殊）：退回正则，宁可多提示也不能漏掉真实遮蔽
     const shadowed: string[] = []
     for (const key of STUDIO_MANAGED_KEYS) {
-      // 匹配对象字面量中的键声明，如 title: "..." 或 themeConfig: {（排除 spread 行与注释）
       const re = new RegExp(`(^|[^.\\w])${key}\\s*:`, 'm')
       if (re.test(content)) shadowed.push(key)
     }

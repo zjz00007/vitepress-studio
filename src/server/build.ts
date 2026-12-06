@@ -3,6 +3,7 @@ import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { spawnSafe } from './shell.js'
+import type { SmokeResult } from '../shared/types.js'
 
 export interface BuildStats {
   /** HTML 页面数 */
@@ -229,5 +230,61 @@ export class BuildScheduler {
         .map(([ext, v]) => ({ ext, ...v }))
         .sort((a, b) => b.bytes - a.bytes)
     }
+  }
+}
+
+// ---------- 冒烟构建（配置写盘后当场验证，见 ARCHITECTURE 4.1） ----------
+
+const SMOKE_TIMEOUT_MS = 240_000
+const SMOKE_LOG_TAIL = 40
+
+/**
+ * runSmokeTest 只依赖调度器的这四个方法 —— 抽成接口是为了能用假调度器单测
+ * （scripts/build.test.ts），而不是每次都要起一个真构建。
+ */
+export interface SmokeScheduler {
+  isRunning(): boolean
+  start(): BuildStatus
+  waitUntilDone(timeoutMs: number): Promise<boolean>
+  status(): BuildStatus
+}
+
+/**
+ * 配置类写操作完成后同步跑一次 `vitepress build`。
+ *
+ * 不这么做的话，配置改坏了要等用户下次手动构建才炸 —— 那时早已离开保存现场，
+ * 只能靠回忆「上次改了什么」来归因。已有构建在跑时直接跳过：那次构建读的是改动前的配置。
+ *
+ * 成败只看退出码（与 BuildStatus 同源）；绝不解析日志关键词。
+ */
+export async function runSmokeTest(
+  build: SmokeScheduler,
+  timeoutMs: number = SMOKE_TIMEOUT_MS
+): Promise<SmokeResult> {
+  if (build.isRunning()) {
+    return { state: 'skipped', durationMs: 0, reason: '已有构建在进行，本次未冒烟', logTail: [] }
+  }
+  const t0 = Date.now()
+  const started = build.start()
+  // start() 内部 spawn 失败会立刻返回 running=false / lastResult=false —— 必须当失败报，不能放行
+  if (!started.running && started.lastResult === false) {
+    return {
+      state: 'failed',
+      durationMs: Date.now() - t0,
+      exitCode: started.exitCode,
+      logTail: started.logs.slice(-SMOKE_LOG_TAIL)
+    }
+  }
+  await build.waitUntilDone(timeoutMs)
+  const st = build.status()
+  const durationMs = Date.now() - t0
+  if (st.running) {
+    return { state: 'timeout', durationMs, logTail: st.logs.slice(-SMOKE_LOG_TAIL) }
+  }
+  return {
+    state: st.lastResult ? 'passed' : 'failed',
+    durationMs,
+    exitCode: st.exitCode,
+    logTail: st.logs.slice(-SMOKE_LOG_TAIL)
   }
 }

@@ -6,7 +6,7 @@
  * 警告条上的一键接管走这里，分三步：
  *   1. 读取这些键的当前值（JSON 配置直接 parse；TS/JS 配置动态 import）
  *   2. 从配置源码里删除这些顶层字面量键（自建轻量扫描器，零依赖、不引解析器）
- *   3. 合并进 studio.config.json——Studio 已有现成值的键保留 Studio 的值
+ *   3. 合并进 studio.config.json——**以站点当前生效值为准**（见 planShadowAdopt）
  *
  * 安全约定：只删「能确认是 export default 对象的直接属性」的键；定位不到就原样返回并报告
  * unremovable，绝不猜测性改写用户代码。写入前由调用方走备份 + diff 预览确认。
@@ -14,8 +14,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { STUDIO_CONFIG_KEYS } from './studioConfig.js'
-import { STUDIO_MANAGED_KEYS } from './project.js'
+import type { StudioConfig } from '../shared/types.js'
+import { deepDiff } from './diff.js'
+import { STUDIO_CONFIG_KEYS, STUDIO_MANAGED_KEYS } from './studioConfig.js'
 
 /** 既被 Studio 管理、又能写进 studio.config.json 的键（locales 只遮蔽、暂不接管） */
 export const ADOPTABLE_KEYS: readonly string[] = STUDIO_CONFIG_KEYS.filter((k) =>
@@ -37,7 +38,7 @@ export interface StripResult {
 
 // ---------------------------------------------------------------- 扫描器
 
-type TokType = 'comment' | 'string' | 'template' | 'word' | 'number' | 'punct'
+type TokType = 'comment' | 'string' | 'template' | 'word' | 'number' | 'regex' | 'punct'
 
 interface Token {
   type: TokType
@@ -51,14 +52,33 @@ interface Token {
 const OPEN_BRACKETS = new Set(['{', '(', '['])
 const CLOSE_BRACKETS = new Set(['}', ')', ']'])
 
+/** `/` 前是这些关键字时进入的是正则位置（否则是除法） */
+const REGEX_KEYWORDS = new Set([
+  'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'case', 'do', 'else', 'yield', 'await'
+])
+
 /**
- * 极简 JS 词法扫描：跳过注释与字符串（含模板字符串的 ${} 嵌套），
+ * 极简 JS 词法扫描：跳过注释、字符串（含模板字符串的 ${} 嵌套）与正则字面量，
  * 只为定位属性声明，不做任何语义分析。
+ * 正则字面量必须识别：`` /`([^`]+)`/ `` 这类内容里的反引号 / 引号会把朴素扫描器带偏，
+ * 导致整文件被误判为「括号不闭合」而拒绝改写。
  */
 function tokenize(src: string): Token[] {
   const tokens: Token[] = []
   const n = src.length
   let i = 0
+  /** 最近一个有效（非注释）token，用于判定 `/` 是正则还是除法 */
+  let lastSig: Token | null = null
+  const push = (t: Token): void => {
+    tokens.push(t)
+    if (t.type !== 'comment') lastSig = t
+  }
+  const regexAllowed = (): boolean => {
+    if (!lastSig) return true
+    if (lastSig.type === 'punct') return lastSig.value !== ')' && lastSig.value !== ']'
+    if (lastSig.type === 'word') return REGEX_KEYWORDS.has(lastSig.value ?? '')
+    return false
+  }
   while (i < n) {
     const c = src[i]
     // 注释
@@ -93,7 +113,7 @@ function tokenize(src: string): Token[] {
         if (src[j] === '\n') break
         j++
       }
-      tokens.push({ type: 'string', start: i, end: j, terminated })
+      push({ type: 'string', start: i, end: j, terminated })
       i = j
       continue
     }
@@ -132,9 +152,46 @@ function tokenize(src: string): Token[] {
         }
         j++
       }
-      tokens.push({ type: 'template', start: i, end: j, terminated })
+      push({ type: 'template', start: i, end: j, terminated })
       i = j
       continue
+    }
+    // 正则字面量（仅在 / 处于表达式起始位置时判定；整体跳过，内部括号引号不参与配对）
+    if (c === '/' && regexAllowed()) {
+      let j = i + 1
+      let inClass = false
+      let closed = false
+      while (j < n) {
+        const ch = src[j]
+        if (ch === '\n') break
+        if (ch === '\\') {
+          j += 2
+          continue
+        }
+        if (inClass) {
+          if (ch === ']') inClass = false
+          j++
+          continue
+        }
+        if (ch === '[') {
+          inClass = true
+          j++
+          continue
+        }
+        if (ch === '/') {
+          j++
+          closed = true
+          break
+        }
+        j++
+      }
+      // 未闭合就退回按普通标点处理，交给 isBalanced 兜底
+      if (closed) {
+        while (j < n && /[\w$]/.test(src[j])) j++
+        push({ type: 'regex', start: i, end: j })
+        i = j
+        continue
+      }
     }
     if (/\s/.test(c)) {
       let j = i
@@ -145,18 +202,18 @@ function tokenize(src: string): Token[] {
     if (/[A-Za-z_$]/.test(c)) {
       let j = i
       while (j < n && /[\w$]/.test(src[j])) j++
-      tokens.push({ type: 'word', start: i, end: j, value: src.slice(i, j) })
+      push({ type: 'word', start: i, end: j, value: src.slice(i, j) })
       i = j
       continue
     }
     if (/[0-9]/.test(c)) {
       let j = i
       while (j < n && /[\w.]/.test(src[j])) j++
-      tokens.push({ type: 'number', start: i, end: j, value: src.slice(i, j) })
+      push({ type: 'number', start: i, end: j, value: src.slice(i, j) })
       i = j
       continue
     }
-    tokens.push({ type: 'punct', start: i, end: i + 1, value: c })
+    push({ type: 'punct', start: i, end: i + 1, value: c })
     i++
   }
   return tokens
@@ -518,6 +575,106 @@ async function importWithJsonAttributes(configAbsPath: string, originalError: st
   }
 }
 
+// ---------------------------------------------------------------- 迁移向导用的源码形态探测
+
+export interface KeySourceInfo {
+  key: string
+  /** 值是否为纯字面量（无标识符 / 函数调用 / 模板插值）；false 表示运行时计算生成，接管即冻结为静态快照 */
+  literal: boolean
+}
+
+const LITERAL_WORDS = new Set(['true', 'false', 'null'])
+const LITERAL_PUNCT = new Set(['[', ']', '{', '}', ':', ','])
+
+/**
+ * 检查目标对象里若干键的值源码形态（literal / 动态计算）。
+ * 判定保守：值区间里出现任何非常量词法（标识符、调用括号、`${}` 插值等）即算动态。
+ */
+export function inspectTopLevelKeys(src: string, keys: readonly string[]): Map<string, KeySourceInfo> {
+  const out = new Map<string, KeySourceInfo>()
+  const wanted = new Set(keys)
+  if (wanted.size === 0 || !src) return out
+  const tokens = tokenize(src)
+  if (!isBalanced(tokens)) return out
+  const depths = bracketDepths(tokens)
+  const object = targetObject(tokens, depths)
+  if (!object) return out
+  const props = pickInObject(tokens, depths, allPropStarts(tokens, depths, wanted), object.openIdx)
+  for (const prop of props) {
+    const end = valueEnd(tokens, depths, prop.idx + 1, prop.depth)
+    if (!end) continue
+    let literal = true
+    for (let i = prop.idx + 2; i < tokens.length && tokens[i].start < end.end; i++) {
+      const t = tokens[i]
+      if (t.type === 'comment') continue
+      if (t.type === 'string' || t.type === 'number') continue
+      if (t.type === 'template') {
+        if (src.slice(t.start, t.end).includes('${')) {
+          literal = false
+          break
+        }
+        continue
+      }
+      if (t.type === 'word') {
+        if (!LITERAL_WORDS.has(t.value!)) literal = false
+        break
+      }
+      if (!LITERAL_PUNCT.has(t.value!)) literal = false
+      if (!literal) break
+    }
+    out.set(prop.key, { key: prop.key, literal })
+  }
+  return out
+}
+
+/** 目标对象的全部直接键名 + 是否存在 spread（`...x`）；用于快照失败时的兜底分类 */
+export function scanTopLevelKeys(src: string): { keys: string[]; hasSpread: boolean } {
+  const keys: string[] = []
+  let hasSpread = false
+  try {
+    const tokens = tokenize(src)
+    if (!isBalanced(tokens)) return { keys, hasSpread }
+    const depths = bracketDepths(tokens)
+    const object = targetObject(tokens, depths)
+    if (!object) return { keys, hasSpread }
+    const closeIdx = objectCloseIdx(tokens, depths, object.openIdx)
+    const propDepth = depths[object.openIdx] + 1
+    for (let i = object.openIdx + 1; i < closeIdx; i++) {
+      const t = tokens[i]
+      if (depths[i] !== propDepth) continue
+      if (t.type === 'punct' && t.value === '.') {
+        if (tokens[i + 1]?.value === '.' && tokens[i + 2]?.value === '.') hasSpread = true
+        continue
+      }
+      if (t.type !== 'word' && t.type !== 'string') continue
+      const next = tokens[i + 1]
+      if (next && next.type === 'punct' && next.value === ':') keys.push(t.value!)
+    }
+  } catch {
+    /* 扫描失败按空结果处理 */
+  }
+  return { keys, hasSpread }
+}
+
+/**
+ * 用分词器判断配置对象里真正会遮蔽 Studio 的顶层键。
+ * `parsed=false` 表示定位不到配置对象（写法特殊 / 括号不配平），此时结果不可信，
+ * 调用方应回退到保守的正则提示，而不是当作「没有遮蔽键」。
+ */
+export function detectShadowedConfigKeys(
+  src: string,
+  keys: readonly string[]
+): { keys: string[]; parsed: boolean } {
+  try {
+    const tokens = tokenize(src)
+    if (!isBalanced(tokens)) return { keys: [], parsed: false }
+    if (!targetObject(tokens, bracketDepths(tokens))) return { keys: [], parsed: false }
+  } catch {
+    return { keys: [], parsed: false }
+  }
+  return { keys: [...inspectTopLevelKeys(src, keys).keys()], parsed: true }
+}
+
 /**
  * 读取配置文件中指定键的当前值。
  * JSON 配置直接 parse；TS/JS 配置动态 import（Node ≥ 22.18 原生类型剥离可加载 .ts/.mts）。
@@ -560,4 +717,52 @@ export async function loadConfigValues(
     if (Object.prototype.hasOwnProperty.call(source, k)) out[k] = source[k]
   }
   return out
+}
+
+// ---------- 合并规划 ----------
+
+export interface ShadowAdoptPlan {
+  /** 合并后的 studio.config.json 内容 */
+  proposed: StudioConfig
+  /** 实际写入 studio.config.json 的键 */
+  adopted: string[]
+  /** Studio 侧存过、但从未生效（被 config.mts 遮蔽）且与生效值不同的键，将被覆盖 */
+  valueChanges: Array<{ key: string; live: unknown; studio: unknown }>
+}
+
+/**
+ * 遮蔽键接管的合并规划：**一律以站点当前生效值为准**写入 Studio。
+ *
+ * 为什么是用户值而不是 Studio 值：托管包装是 `{ ...studioConfig, ...userConfig }`、
+ * 注入模式是 `...studioConfig` 展开在前（见 buildWrapperContent 头注释「合并时用户配置的
+ * 字面量键优先」），两种模式下 config.mts 的字面量键都胜出 —— 也就是说 config.mts 里
+ * 那个值才是当前生效值，studio.config.json 里同名的值一直被遮蔽、从未生效过。
+ *
+ * 接管只是「把字段搬进 Studio」，必须是**站点表现零变化**的搬运动作，所以要搬生效的那个值。
+ * 反过来用 Studio 的旧值会静默改掉站点表现，而且和产品其它地方的「用户值优先」原则相反
+ * （head 标签去重丢 Studio 的、buildEnd 让用户的最后跑、迁移向导 record[k] = cfg[k]）。
+ *
+ * valueChanges 报的是「Studio 侧存过一个从未生效的值，这次会被生效值覆盖」——
+ * 这条改动在 studio.config.json 的 diff 里能看到，单独提示是为了让用户明白那个旧值去哪了。
+ */
+export function planShadowAdopt(
+  diskConfig: StudioConfig,
+  values: Record<string, unknown>,
+  removed: readonly string[]
+): ShadowAdoptPlan {
+  const proposed = { ...diskConfig } as StudioConfig
+  const record = proposed as unknown as Record<string, unknown>
+  const adopted: string[] = []
+  const valueChanges: Array<{ key: string; live: unknown; studio: unknown }> = []
+
+  for (const k of removed) {
+    const studio = record[k]
+    if (studio !== undefined && deepDiff(studio, values[k]).length > 0) {
+      valueChanges.push({ key: k, live: values[k], studio })
+    }
+    record[k] = values[k]
+    adopted.push(k)
+  }
+
+  return { proposed, adopted, valueChanges }
 }

@@ -69,7 +69,7 @@ export default defineConfig({
 
 之后所有可视化配置只写入 `.vitepress/studio.config.json`，不会反复改写你的 `config.mts`；删除这两行即可完全脱离工具。
 
-> **注意展开顺序**：`...studioConfig` 写在前面时，后面的手写字面量键会把它整个盖住。若概览页提示「配置被 config.mts 遮蔽」，点警告条上的**接管**按钮即可把这些键交给 Studio 管理（保留你已有的可视化值，只补空缺项，全程走 diff 预览 + 备份）。
+> **注意展开顺序**：`...studioConfig` 写在前面时，后面的手写字面量键会把它整个盖住。若概览页提示「配置被 config.mts 遮蔽」，点警告条上的**接管**按钮即可把这些键交给 Studio 管理（以站点当前生效值写入，接管前后站点表现不变，全程走 diff 预览 + 备份）。
 
 ## CLI
 
@@ -95,7 +95,7 @@ node bin/vp-studio.mjs --cwd ../demo-docs --no-open --port 4839
 常用脚本：
 
 ```bash
-npm run dev:client   # Vite dev server，端口 5188，/api 代理到 4839
+npm run dev:client   # Vite dev server，端口 5288，/api 代理到 4839
 npm run dev:server   # tsx watch 启动服务端
 npm run build        # 构建前端 + 服务端到 dist/
 npm run start        # 运行已构建的 CLI

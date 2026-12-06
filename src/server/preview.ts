@@ -26,7 +26,9 @@ export class PreviewScheduler {
   constructor(
     private root: string,
     private srcDir: string,
-    private port = 5174
+    // 避开 Windows 保留端口段（netsh interface ipv4 show excludedportrange tcp），
+    // 本机 5273–5372 / 5538–5637 被排除，故默认用 5388
+    private port = 5388
   ) {}
 
   isRunning(): boolean {
