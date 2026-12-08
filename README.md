@@ -9,7 +9,7 @@ VitePress Studio 以 **CLI + 本地服务** 的形式运行，不接管你的项
 
 ## 特性
 
-- **一条命令启动**：在项目根目录（或任意空目录）执行 `npx -y vitepress-studio`，浏览器自动打开后台；空目录会进入初始化向导，用官方命令帮你创建 VitePress 项目。
+- **一条命令启动**：在项目根目录（或任意空目录）执行 `npx -y vitepress-studio`，浏览器自动打开后台；空目录会进入初始化向导，用官方命令帮你创建 VitePress 项目。关掉窗口后随时用同一条命令再次打开（见[「再次启动」](#再次启动npx-不会写进你的项目)）。
 - **托管模式 · 零文件修改**：默认接入方式只生成一个 Studio 管理的包装配置文件（`.vitepress/config/index.*`），利用 VitePress 的配置解析优先级合并可视化配置——不改动你的任何文件，删除该文件即完全脱离工具。
 - **可视化配置**：站点信息、导航、侧边栏、首页 Hero / Features、社交链接、页脚、搜索等。
 - **变更预览硬绑定**：写入 `studio.config.json` 前必须确认 diff，不会静默覆盖。
@@ -45,6 +45,12 @@ npx -y vitepress-studio
 
 如果你的项目已有 `.vitepress/config/index.*`（包装位被占用），可退回到注入模式：`config.mts` 被一次性注入两行合并入口。
 
+**接管已有站点（用了一段时间的项目）**：首次进入后台会**自动弹出「迁移接管向导」**——它会求值你现有的 `config.mts`，让你勾选要吸收进 Studio 的字段，并自动完成接入。这一步不做的话，你在 Studio 里改站点标题、主题配置等字段**不会生效**（会被原配置里手写的同名键盖住）。关闭向导后，概览页顶部会保留一条引导卡片，随时可重新打开；点「不再提示」即隐藏（仍可从「快捷入口」卡片标题栏手动打开）。
+
+> 新项目不需要操心这一步：走初始化向导时会自动播种配置并完成接入。
+
+> ⚠️ **关掉窗口后怎么再打开？** `npx` 不会把 Studio 装进你的项目，所以 `package.json` 里不会出现它的启动脚本——这不是坏了。详见下方[「再次启动」](#再次启动npx-不会写进你的项目)。
+
 ### 还没有 VitePress 项目？
 
 在任意目录执行同一条命令，后台会进入**初始化向导**：
@@ -53,6 +59,66 @@ npx -y vitepress-studio
 2. 填写站点名称、目录等基本信息
 3. 确认并执行官方命令搭建项目（`npm add -D vitepress` + `npx vitepress init`，日志全程可见；若官方脚手架的交互提示无法自动应答，会按 vitepress 包内官方模板完成搭建，产物一致）
 4. 自动识别新项目，进入后台开始像 CMS 一样管理
+
+### 再次启动（npx 不会写进你的项目）
+
+**这是最常见的困惑，先看这里。**
+
+`npx -y vitepress-studio` 只是把包装到 npx 的**全局缓存**里运行一次，它**不会**：
+
+- ❌ 写进你项目的 `node_modules`
+- ❌ 出现在你项目 `package.json` 的 `dependencies` / `devDependencies`
+- ❌ 往你项目的 `scripts` 里加启动命令
+
+所以你项目里的 `package.json` 永远只有 VitePress 官方脚手架生成的 `docs:dev` / `docs:build`——**这是正常的，Studio 没有丢**。它的所有数据都在项目里：
+
+- `.vitepress/studio.config.json` —— 可视化配置
+- `.vitepress/config/index.*` —— 托管模式的包装配置
+- `.vitepress/.studio/backup/` —— 备份
+
+**关掉命令窗口和浏览器后，重新打开的方式和第一次完全一样**，在任意目录执行：
+
+```bash
+npx -y vitepress-studio --cwd 你的项目目录
+```
+
+或者先进入项目目录（此时 `--cwd` 可省略）：
+
+```bash
+cd 你的项目目录
+npx -y vitepress-studio
+```
+
+浏览器打开 `http://127.0.0.1:4839`，之前的所有设置都还在。
+
+> `npx` 缓存的是**固定版本**。要升级到最新版请用 `npx -y vitepress-studio@latest`。
+
+#### 不想每次都敲 npx？装进项目（推荐）
+
+```bash
+cd 你的项目目录
+npm install -D vitepress-studio
+```
+
+然后在 `package.json` 的 `scripts` 里加一行：
+
+```json
+{
+  "scripts": {
+    "docs:dev": "vitepress dev docs",
+    "studio": "vp-studio --cwd ."
+  }
+}
+```
+
+以后就是 `npm run studio`。这条命令会**真的写进你的 `package.json`**——和 npx 的「不留痕迹」相反，想卸载时删掉这行 + `npm uninstall vitepress-studio` 即可。
+
+也可以全局安装，之后任意目录直接敲 `vp-studio`：
+
+```bash
+npm install -g vitepress-studio
+vp-studio --cwd 你的项目目录
+```
 
 ### 注入模式（可选）
 
@@ -82,6 +148,12 @@ vp-studio [options]
   -h, --help       显示帮助
 ```
 
+`vp-studio` 这个命令名来自 `package.json` 的 `bin` 字段，**只有安装后才存在**。没有安装时用 npx 等价形式：
+
+```bash
+npx -y vitepress-studio [options]     # 例如 npx -y vitepress-studio --cwd ../my-site --no-open
+```
+
 ## 本地开发
 
 ```bash
@@ -95,7 +167,7 @@ node bin/vp-studio.mjs --cwd ../demo-docs --no-open --port 4839
 常用脚本：
 
 ```bash
-npm run dev:client   # Vite dev server，端口 5288，/api 代理到 4839
+npm run dev:client   # Vite dev server，端口 5387，/api 代理到 4839
 npm run dev:server   # tsx watch 启动服务端
 npm run build        # 构建前端 + 服务端到 dist/
 npm run start        # 运行已构建的 CLI
@@ -121,7 +193,7 @@ npm run start        # 运行已构建的 CLI
 - 托管模式下 `.vitepress/config/` 目录由工具生成与维护，请勿在其中手动放置文件（放置后工具会识别为占用并回退注入模式）。
 - 栏目页文章列表区块之外的 Markdown 内容不会被工具改写。
 - 侧边栏自动生成不会自动删除失效条目，交由诊断工具提示用户手动处理。
-- 编辑器的 mermaid / KaTeX 高亮资源不进 npm 包（包体积 1.8 MB）：本地缺失时服务端返回 302 跳转到 `unpkg.com/vditor@<version>` 兜底，**离线环境下这两项高亮不可用**，其余编辑功能不受影响。
+- 编辑器的 mermaid / KaTeX 高亮资源不进 npm 包（包体积约 1.9 MB）：本地缺失时服务端返回 302 跳转到 `unpkg.com/vditor@<version>` 兜底，**离线环境下这两项高亮不可用**，其余编辑功能不受影响。
 
 ## License
 

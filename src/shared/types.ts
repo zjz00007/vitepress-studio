@@ -233,8 +233,8 @@ export type HomeBlock = HomeCtaBlock | HomeCardsBlock | HomeGalleryBlock
 export interface StudioAdItem {
   /** 站点绝对路径（/images/xxx）或完整 https URL；建议本地上传避免外链图床失效 */
   image?: string
-  /** 标题（同时作为图片 alt 与无障碍标签） */
-  title: string
+  /** 标题（历史字段，作为图片 alt 与无图时的兜底文案；新条目可不填） */
+  title?: string
   description?: string
   /** 外链自动 rel="sponsored noopener noreferrer" target="_blank" */
   link?: string

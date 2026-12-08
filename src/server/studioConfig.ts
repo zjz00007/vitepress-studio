@@ -151,8 +151,10 @@ export function isValidTheme(v: unknown): boolean {
       for (const item of a.items) {
         if (!isPlainObject(item)) return false
         const it = item as Record<string, unknown>
-        if (typeof it.title !== 'string') return false
-        for (const key of ['image', 'description', 'link']) {
+        // title/description 已降级为历史字段（UI 只留图片与链接），但填了仍须是字符串。
+        // 既无图片也无链接的空条目不在这里拒绝 —— 存量配置里有旧版 {title:''} 残留，
+        // 在这拦会让整份配置 400 保存不了；由 buildThemeDataContent 过滤、不渲染。
+        for (const key of ['title', 'image', 'description', 'link']) {
           if (it[key] !== undefined && typeof it[key] !== 'string') return false
         }
       }

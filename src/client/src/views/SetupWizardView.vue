@@ -85,6 +85,29 @@ const running = computed(() => status.value?.running ?? false)
 const logbox = ref<HTMLElement | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
+// 执行中计时：安装依赖阶段 npm 常常几十秒不吐日志，静止的日志框会让人误以为「装完了/卡死了」
+// 而关掉页面。用一个每秒递增的前端计时器 + 运行态横幅，明确告诉用户「还在跑、别关页面」。
+const elapsedSec = ref(0)
+let tickTimer: ReturnType<typeof setInterval> | null = null
+const elapsedText = computed(() => {
+  const s = elapsedSec.value
+  const m = Math.floor(s / 60)
+  return m > 0 ? `${m} 分 ${String(s % 60).padStart(2, '0')} 秒` : `${s} 秒`
+})
+function startTick(): void {
+  elapsedSec.value = 0
+  if (tickTimer) clearInterval(tickTimer)
+  tickTimer = setInterval(() => {
+    elapsedSec.value += 1
+  }, 1000)
+}
+function stopTick(): void {
+  if (tickTimer) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+}
+
 const phaseLabel: Record<string, string> = {
   'init-pkg': '初始化 package.json',
   installing: '安装 vitepress（官方命令）',
@@ -96,6 +119,7 @@ const phaseLabel: Record<string, string> = {
 
 async function startSetup(): Promise<void> {
   step.value = 'run'
+  startTick()
   try {
     status.value = await api.setupStart({ ...form.value, siteDir: form.value.siteDir.trim() } as SetupOptions)
     pollTimer = setInterval(async () => {
@@ -105,11 +129,13 @@ async function startSetup(): Promise<void> {
         if (!status.value.running) {
           if (pollTimer) clearInterval(pollTimer)
           pollTimer = null
+          stopTick()
           if (status.value.result) await finish()
         }
       } catch { /* 轮询瞬时失败忽略 */ }
     }, 2000)
   } catch (e) {
+    stopTick()
     message.error((e as Error).message)
     step.value = 'confirm'
   }
@@ -153,6 +179,7 @@ async function recheck(): Promise<void> {
 onMounted(() => void checkEnv())
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
+  stopTick()
 })
 </script>
 
@@ -280,6 +307,13 @@ onBeforeUnmount(() => {
           正在搭建
           <span class="card-sub">{{ phaseLabel[status?.phase ?? 'idle'] }}<template v-if="status?.fallbackUsed">（官方 init 未自动应答，已按官方模板完成）</template></span>
         </div>
+        <div v-if="running" class="run-banner">
+          <span class="run-spinner" aria-hidden="true"></span>
+          <div class="run-banner-text">
+            <div class="run-banner-title">正在执行「{{ phaseLabel[status?.phase ?? 'idle'] }}」，已耗时 {{ elapsedText }}</div>
+            <div class="run-banner-sub">安装依赖可能需要几分钟，请耐心等待，<b>切勿关闭或刷新本页面</b>。</div>
+          </div>
+        </div>
         <div ref="logbox" class="logbox wizard-log">{{ (status?.logs ?? []).join('\n') || '等待输出…' }}</div>
         <div class="row" style="justify-content: flex-end; margin-top: 16px">
           <NButton v-if="status && !running && status.result === false" size="small" @click="step = 'confirm'">返回重试</NButton>
@@ -403,5 +437,40 @@ onBeforeUnmount(() => {
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
+}
+.run-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border: 1px solid #b7e4cd;
+  background: #e9f7ef;
+  border-radius: 8px;
+}
+.run-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 2px solid #18a058;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: run-spin 0.8s linear infinite;
+}
+@keyframes run-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.run-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0c7a43;
+}
+.run-banner-sub {
+  font-size: 12px;
+  color: var(--text2, #6b7280);
+  margin-top: 2px;
 }
 </style>

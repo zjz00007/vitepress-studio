@@ -109,13 +109,15 @@ ok('isValidTheme：非法结构拒绝', () => {
 })
 
 ok('isValidTheme：ads 合法结构通过 / 非法结构拒绝', () => {
-  assert.ok(isValidTheme({
-    ads: { enabled: true, items: [{ title: '赞助商', image: '/images/a.png', link: 'https://x', description: 'd', __uid: 'u' }] }
-  }))
+  // title 已不是必填（UI 只留图片与链接），只给图片同样合法
+  assert.ok(isValidTheme({ ads: { enabled: true, items: [{ title: '赞助商', image: '/images/a.png', link: 'https://x', description: 'd', __uid: 'u' }] } }))
+  assert.ok(isValidTheme({ ads: { items: [{ image: '/a.png' }] } }))
+  assert.ok(isValidTheme({ ads: { items: [{ link: 'https://x' }] } }))
   assert.ok(!isValidTheme({ ads: 'x' }))
   assert.ok(!isValidTheme({ ads: { enabled: 'yes' } }))
   assert.ok(!isValidTheme({ ads: { items: {} } }))
-  assert.ok(!isValidTheme({ ads: { items: [{ image: '/a.png' }] } }))
+  // 填了就必须是字符串（历史字段同样受限）
+  assert.ok(!isValidTheme({ ads: { items: [{ image: 1 }] } }))
   assert.ok(!isValidTheme({ ads: { items: [{ title: 't', link: 1 }] } }))
 })
 
@@ -180,7 +182,21 @@ ok('生成样式：首页区块与页脚共用官方 1152 内容列，页脚仅�
     assert.ok(layout.includes("frontmatter.layout === 'home'"), '富页脚不应出现在文档页')
     assert.ok(blocks.includes('studio-home-blocks-inner'), '区块模板缺少内容列包裹')
     assert.ok(blocks.includes("'studio-cards-grid--' + gridCols(b.items)"), '卡片列数应随条目数变化')
+    assert.ok(blocks.includes('studio-card-index'), '卡片应带两位序号（01/02…）')
+    assert.ok(blocks.includes('padIndex(ci)'), '序号应由 padIndex 补零生成')
     assert.ok(blocks.includes('studio-gallery-caption'), '图片墙说明浮层缺失')
+    // 圆角统一 12px：CTA / 卡片组 / 图片墙
+    const ctaRule = css.slice(css.indexOf('.studio-cta {'), css.indexOf('.studio-cta-title'))
+    assert.ok(ctaRule.includes('border-radius: 12px'), 'CTA 圆角应为 12px')
+    assert.ok(!ctaRule.includes('gradient'), 'CTA 不再使用渐变背景')
+    const cardRule = css.slice(css.indexOf('.studio-card {'), css.indexOf('.studio-card:hover'))
+    assert.ok(cardRule.includes('border-radius: 12px'), '卡片组圆角应为 12px')
+    const galleryRule = css.slice(css.indexOf('.studio-gallery-item {'), css.indexOf('.studio-gallery-item:hover'))
+    assert.ok(galleryRule.includes('border-radius: 12px'), '图片墙圆角应为 12px')
+    // 页脚文案靠右
+    const infoRule = css.slice(css.indexOf('.studio-footer-info {'), css.indexOf('.studio-footer-links'))
+    assert.ok(infoRule.includes('text-align: right'), '页脚信息应右对齐')
+    assert.ok(infoRule.includes('align-items: flex-end'), '页脚信息列应靠右缘')
   } finally { rmTmp(root) }
 })
 
@@ -188,8 +204,93 @@ ok('planThemeFiles：free 态仅配色 → 无布局文件', () => {
   const { root, vpDir } = mkTmp()
   try {
     const plan = planThemeFiles(vpDir, { theme: { preset: 'ocean' } })
-    assert.deepEqual([...plan.files.keys()], ['theme/index.mts', 'theme/studio/palette.css'])
+    assert.deepEqual([...plan.files.keys()], ['theme/index.mts', 'theme-user.ts', 'theme/studio/palette.css'])
     assert.ok(!plan.files.get('theme/index.mts')!.includes('StudioLayout'))
+  } finally { rmTmp(root) }
+})
+
+// ---------- 用户扩展钩子 theme-user.ts（文档组件全局注册） ----------
+
+ok('buildEntryContent：入口带 theme-user glob 钩子，enhanceApp 链式调用', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    for (const cfg of [fullTheme, { theme: { preset: 'ocean' } }]) {
+      const entry = planThemeFiles(vpDir, cfg).files.get('theme/index.mts')!
+      assert.ok(entry.includes("import.meta.glob('../theme-user.{ts,mts,js,mjs}', { eager: true })"), '入口缺少用户扩展 glob')
+      assert.ok(entry.includes('async enhanceApp(ctx: EnhanceAppContext)'), '入口缺少 enhanceApp 钩子')
+      assert.ok(entry.includes('m.enhanceApp ?? m.default?.enhanceApp'), '应同时支持具名与 default 导出的 enhanceApp')
+      assert.ok(entry.includes(THEME_MARKER), '入口仍需带 Studio 标记')
+    }
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：播种 theme-user.ts（无 Studio 标记、内容含用法示例、仅缺失时播种）', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const plan = planThemeFiles(vpDir, fullTheme)
+    const seed = plan.files.get('theme-user.ts')
+    assert.ok(seed, '首次规划应播种 theme-user.ts')
+    assert.ok(!seed!.includes(THEME_MARKER), '播种文件绝不能带标记，否则会被 sync 覆盖/清理误删')
+    assert.ok(seed!.includes('export function enhanceApp'), '种子应导出 enhanceApp')
+    assert.ok(seed!.includes('app.component'), '种子应含全局注册组件示例')
+
+    // 已存在（哪怕内容被用户改掉）→ 不进 plan，用户文件绝不被触碰
+    const abs = path.join(vpDir, 'theme-user.ts')
+    fs.writeFileSync(abs, 'export function enhanceApp() { /* mine */ }')
+    const plan2 = planThemeFiles(vpDir, fullTheme)
+    assert.ok(!plan2.files.has('theme-user.ts'), '已存在的用户扩展文件不得进 plan')
+
+    // 其他扩展名（.js）也算存在，不播种 .ts
+    fs.rmSync(abs)
+    fs.writeFileSync(path.join(vpDir, 'theme-user.js'), 'export function enhanceApp() {}')
+    const plan3 = planThemeFiles(vpDir, fullTheme)
+    assert.ok(!plan3.files.has('theme-user.ts'), '已有 theme-user.js 时不应再播种 .ts')
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：空 theme → 不播种 theme-user.ts（无入口时钩子无处挂载）', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const plan = planThemeFiles(vpDir, {})
+    assert.equal(plan.files.size, 0)
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：theme-user.ts 不影响 themeState 门控', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.writeFileSync(path.join(vpDir, 'theme-user.ts'), 'export function enhanceApp() {}')
+    assert.equal(detectThemeState(vpDir), 'free', 'theme 目录外的用户文件不得把状态翻成 custom')
+    const plan = planThemeFiles(vpDir, fullTheme)
+    assert.ok(plan.files.has('theme/studio/StudioFooter.vue'), '门控功能不受用户扩展文件影响')
+  } finally { rmTmp(root) }
+})
+
+ok('syncThemeFiles：theme-user.ts 播种后用户修改永不被回写、清空后保留', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const backup = new BackupManager(vpDir, root)
+    const r1 = syncThemeFiles(vpDir, fullTheme, backup)
+    assert.ok(r1.created.includes('theme-user.ts'), `应播种 theme-user.ts，got ${JSON.stringify(r1.created)}`)
+    const abs = path.join(vpDir, 'theme-user.ts')
+
+    // 用户写入自己的注册代码
+    fs.writeFileSync(abs, 'export function enhanceApp() { /* my registrations */ }')
+    const r2 = syncThemeFiles(vpDir, fullTheme, backup)
+    assert.ok(fs.readFileSync(abs, 'utf-8').includes('my registrations'), '用户修改被回写！')
+    assert.ok(!r2.updated.includes('theme-user.ts'))
+    assert.ok(!r2.removed.includes('theme-user.ts'))
+
+    // 主题清空 → theme 目录消失，但用户扩展文件保留（它是用户内容）
+    const r3 = syncThemeFiles(vpDir, {}, backup)
+    assert.ok(!fs.existsSync(path.join(vpDir, 'theme')), 'theme 目录未被 rmdir')
+    assert.ok(fs.existsSync(abs), 'theme-user.ts 是用户文件，清空主题时不得删除')
+    assert.ok(fs.readFileSync(abs, 'utf-8').includes('my registrations'))
+
+    // 用户主动删除 → 下次保存重新播种（入口 glob 依赖它才有意义）
+    fs.rmSync(abs)
+    const r4 = syncThemeFiles(vpDir, fullTheme, backup)
+    assert.ok(r4.created.includes('theme-user.ts'), '用户删除后应重新播种')
   } finally { rmTmp(root) }
 })
 
@@ -216,13 +317,18 @@ ok('planThemeFiles：仅广告位也生成布局，卡片经 #aside-ads-before �
     assert.ok(layout.includes('#aside-ads-before'), '自定义广告必须在原生 Carbon Ads 之前')
     assert.ok(layout.includes('<StudioAds :items="themeData.ads" />'))
     const adsVue = plan.files.get('theme/studio/StudioAds.vue')!
-    assert.ok(adsVue.includes('广告'), '必须有可见的广告标识')
+    assert.ok(!adsVue.includes('studio-ad-badge'), '广告角标已按新版设计移除')
     assert.ok(adsVue.includes('sponsored noopener noreferrer'), '外链必须带 sponsored')
     const data = plan.files.get('theme/studio/theme-data.mjs')!
     assert.ok(data.includes('CodeRabbit'))
-    assert.ok(!data.includes('无内容'), '空条目应被过滤')
+    assert.ok(!data.includes('无内容'), '既无图片也无链接的空条目应被过滤')
     const css = plan.files.get('theme/studio/studio.css')!
-    assert.ok(css.includes('.studio-ad-badge'))
+    assert.ok(!css.includes('.studio-ad-badge'), '角标样式应一并移除')
+    assert.ok(
+      css.includes('.studio-ads-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }'),
+      '自定义广告必须单列铺满 aside'
+    )
+    assert.ok(css.includes('border-radius: 7px'), '广告卡片圆角应为 7px')
   } finally { rmTmp(root) }
 })
 

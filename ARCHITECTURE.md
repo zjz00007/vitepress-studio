@@ -31,7 +31,7 @@ npm run build:server   # 产物 → dist/server
 npm run start          # node bin/vp-studio.mjs
 npm run dev:client     # Vite dev server（端口 5387，/api 代理到 4839）
 npm run dev:server     # tsx watch
-npm test               # 纯函数单测：lib/headSlots.ts + scripts/{adopt,migrate,autosidebar,build}.test.ts（无 Vue 依赖）
+npm test               # 纯函数单测：lib/{headSlots,onboarding}.ts + scripts/{adopt,migrate,autosidebar,build,theme}.test.ts（无 Vue 依赖）
 npx tsc -p tsconfig.json --noEmit   # 前端类型检查（.vue 不在检查范围内）
 
 # 对 demo 项目启动（必须 build 后运行）
@@ -70,7 +70,7 @@ vitepress-studio/
     │   ├── migrate.ts             # ★ 迁移向导：目标项目 esbuild 求值快照 + 三栏分类（adopt/manual/keep）+ columns 播种 + features 建议（详见 4.7）
     │   ├── shell.ts               # 安全子进程封装：needsShell/quoteForShell/toShellCommand/spawnSafe（Windows .cmd + 参数转义）
 │   ├── managed.ts             # ★ 托管模式：生成/检测/删除 .vitepress/config/index.<ext> 包装配置（遮蔽用户配置，零文件修改）；包装内嵌 features 运行时（llms.txt/SEO/sitemap，见 4.6；v3 起含 custom 态主题配色 head 注入，见 4.8）
-│   ├── theme.ts               # ★ 主题管理生成态：marker/manifest/detectThemeState/planThemeFiles/syncThemeFiles/cleanupThemeFiles（详见 4.8）
+│   ├── theme.ts               # ★ 主题管理生成态：marker/manifest/detectThemeState/planThemeFiles/syncThemeFiles/cleanupThemeFiles + theme-user.ts 用户扩展钩子播种（详见 4.8）
 │   ├── setup.ts               # ★ SetupRunner：初始化向导（环境自检 → 官方 npm add -D vitepress → npx vitepress init，stdin 应答失败时降级复制官方 template 目录）
 │   ├── setupTakeover.ts       # ★ 向导收尾自动播种：脚手架配置求值 → 播种 studio.config.json → 剥离遮蔽键 → 建托管入口（写前备份，失败回滚）
     │   ├── backup.ts              # BackupManager：时间戳备份/列表/回滚，支持目录与多文件唯一存储 + absent（本次才创建的文件，回滚时删除），保留 20 次
@@ -93,9 +93,10 @@ vitepress-studio/
             ├── lib/               # 纯函数工具库（无 Vue 依赖，可单独跑测试）
             │   ├── nav.ts             # 导航/侧边栏链接反查标题、__uid 生成
             │   ├── columns.ts         # 栏目判定（目录含 md 即文章栏目）
-            │   └── headSlots.ts       # ★ head 标签语义槽位模型：归属判定 / 分区 / 写回 / 冲突检测 / 脚本文本往返（serializeScripts↔parseScriptSnippets）/ JSON-LD 独立槽位（serializeJsonLd↔parseJsonLd，校验但不重排版）/ 跟踪 ID 识别与同步替换 / 分享地址改写 / base 与绝对地址换算
+            │   ├── headSlots.ts       # ★ head 标签语义槽位模型：归属判定 / 分区 / 写回 / 冲突检测 / 脚本文本往返（serializeScripts↔parseScriptSnippets）/ JSON-LD 独立槽位（serializeJsonLd↔parseJsonLd，校验但不重排版）/ 跟踪 ID 识别与同步替换 / 分享地址改写 / base 与绝对地址换算
+            │   └── onboarding.ts     # ★ 老项目接入引导纯函数：needsAttachPrompt 判定 + localStorage 提示状态（见 4.9）
             ├── views/             # 每个菜单项一个视图组件
-            │   ├── ProjectView.vue      # 项目概览仪表盘（项目信息 + 快捷入口卡片，可 navigate 跳转；「接入方式」三态卡片：托管/注入/未接入，支持立即接入、切换到托管、退出托管；「迁移接管向导」按钮放在快捷入口卡片标题栏——原先挤在 status-line 里当 tiny secondary，接管已有站点的用户找不到）
+            │   ├── ProjectView.vue      # 项目概览仪表盘（项目信息 + 快捷入口卡片，可 navigate 跳转；底部版权/版本条：`© 年份 VitePress Studio · v<版本>`，版本由 vite.config.client.ts 的 `define: __STUDIO_VERSION__` 构建期注入 package.json 的 version）；「接入方式」三态卡片：托管/注入/未接入，支持立即接入、切换到托管、退出托管；「迁移接管向导」按钮放在快捷入口卡片标题栏——原先挤在 status-line 里当 tiny secondary，接管已有站点的用户找不到；**老项目首次进入自动弹一次向导，关闭后降级为顶部引导卡片，见 4.9**）
             │   ├── SetupWizardView.vue  # ★ 初始化向导（全屏，setupRequired 时替代管理外壳）：环境检查 → 项目信息表单 → 官方命令确认 → 实时日志执行 → recheck（服务端自动播种配置，提示「配置已自动接管」）后进后台
             │   ├── SiteConfigView.vue   # 全局站点配置表单（顶部 sticky 分组锚点导航 + .card 分区；站点网址属基础信息、不藏在分享卡片里；关键词在基础信息卡、写入 head 的 meta keywords（headSlots keywords 槽位）；Logo 走图片库选择/上传；默认语言三选一，内置文案由系统自动写入 themeConfig，不暴露文案字段；「SEO 增强」卡片 = features 运行时开关（llms.txt / canonical+og / 自动摘要 / sitemap，仅托管模式可用））
             │   ├── NavStructureView.vue # 导航配置（顶部导航/侧边栏双 Tab，v-show 保持子视图挂载；Tab 内复用 NavEditorView 与 SidebarEditorView）
@@ -246,7 +247,7 @@ GET /api/project 实时重扫 → info.shadowedKeys（不在 detect.shadowedKeys
 
 - **求值引擎** `snapshotUserConfig`：用**目标项目自带的 esbuild**（`createRequire(root/package.json)` 解析，Studio 不依赖 esbuild）把 config 打包成临时 `.mjs` 后 `import()` 得完整快照（动态侧栏、模板字符串都已算好）。产物必须落在 config 同目录（`import.meta.url` 相对路径），读完即删。esbuild 缺失/失败回退 Node 原生加载（只有托管键）；defineConfig 传函数时以 build ctx 调用一次。
 - **三栏分类**：✅ adopt（Studio 管理键 + JSON-safe + 可静态剥离；`dynamic=true` 表示值由运行时计算生成，接管即冻结为静态快照，前端需确认）；⚠️ manual（找不到声明/不可序列化/剥离失败，留在原文件）；❌ keep（钩子与 Studio 暂不管理的键，保留照常生效，locales 单列）。
-- **附带动作**：columns 播种（`seedColumns`，不覆盖已有）——**两层**，因为 `scanColumns` 是递归的（目录直接含 md 即栏目）：① 顶层栏目 `/tech/` → `tech`，文案优先取 nav、否则退回首个分组文案；② 嵌套栏目 `tech/guide` → 分组的**目录标识**（`groupDirKey`，组内链接公共前缀）+ 分组自己的文案。只播 ① 的话，`tech/guide` 在栏目管理 / 新建文章 / 侧边栏编辑里都会 `label=null` 而退回英文目录名，`applyColumnLabels` 也拿不到 label。顶层已播的键不被分组文案覆盖（`规范与指南 ≠ 技术分享`）；`groupDirKey` 返回 null（组内全是根级链接 / 跨目录）则跳过。siteUrl 播种（用户没写 `siteUrl` 时取 `sitemap.hostname`，运行时本就有这个兜底，预览不体现会一直误报「请填写站点网址」）；featuresHint + featuresOwned（见下）；enableManaged（一并启用托管包装）。
+- **附带动作**：columns 播种（`seedColumns` + `applyColumnsSeed`，不覆盖已有）——**数据源取求值快照的 nav/sidebar，与 themeConfig 是否被勾选接管解耦**（未勾选时侧边栏留在 config.mts 照常生效，但 proposed 里没有 sidebar，用它播种会一条都种不上、栏目管理整页退回英文目录名）；**两层**，因为 `scanColumns` 是递归的（目录直接含 md 即栏目）：① 顶层栏目 `/tech/` → `tech`，文案优先取 nav、否则退回首个分组文案；② 嵌套栏目 `tech/guide` → 分组的**目录标识**（`groupDirKey`，组内链接公共前缀）+ 分组自己的文案。只播 ① 的话，`tech/guide` 在栏目管理 / 新建文章 / 侧边栏编辑里都会 `label=null` 而退回英文目录名，`applyColumnLabels` 也拿不到 label。顶层已播的键不被分组文案覆盖（`规范与指南 ≠ 技术分享`）；`groupDirKey` 返回 null（组内全是根级链接 / 跨目录）则跳过。siteUrl 播种（用户没写 `siteUrl` 时取 `sitemap.hostname`，运行时本就有这个兜底，预览不体现会一直误报「请填写站点网址」）；featuresHint + featuresOwned（见下）；enableManaged（一并启用托管包装）。
 - **合并入口是硬前提**（`planAttach`）：接管后 `studio.config.json` 必须被读到，否则刚接管的键会凭空失效。apply 与 preview 共用同一套规划，落点按优先级取一：① 已托管 → ② 勾选且可托管 → ③ 已注入 → ④ 注入降级（在 config 里补 `import studioConfig` + `...studioConfig,`）。四条全落空时返回 `attachError`，**在写盘前**拒绝执行。前端据 `attachMode` 展示实际生效方式，`inject` 时若勾了 features 会提示运行时没有载体。
 - **featuresOwned vs featuresHint**：hint 是「检测到手写实现」，owned 是「Studio 版会被顶掉/跳过」（源码直接写 `llms.txt` → buildEnd 让位；已有 `transformHead` → 只补齐缺失标签；已有 `sitemap` → `!out.sitemap` 守卫整个跳过）。owned 的纯空操作项不再给勾选框，改用文字说明如实告知。
 - **preview 可反复调**（keys/features/enableManaged 参数化），所有 after/diff/proposed 均由服务端按勾选键重新推导；apply 与遮蔽接管同一防线：configHash 乐观锁 + 服务端重剥离重算合并入口逐字比对 + 单份备份（config.mts + studio.config.json + 既有包装，本次新建的包装/配置记入 `absent`，回滚时一并删除）。
@@ -264,12 +265,41 @@ GET /api/project 实时重扫 → info.shadowedKeys（不在 detect.shadowedKeys
 关键约束：
 
 - **主题文件生命周期与托管/注入模式正交**：theme 是客户端文件，退出托管不删；`/api/config/apply` 每次都调 `syncThemeFiles`（内容比对后通常零写入），preview 返回 `themeSummary`（将创建/更新/删除的文件）并入 diff 弹窗的 files 列表。
+- **文档组件的两条通路（用户内容不因接管受损）**：① 逐页 `<script setup>` import 组件——与主题无关，任何 `themeState` 下都可用（已 e2e 实测）；② 全局注册——生成入口 `theme/index.mts` 恒带 `import.meta.glob('../theme-user.{ts,mts,js,mjs}', { eager: true })` 并在 `enhanceApp` 里链式调用命中模块的 `enhanceApp`（`resolveThemeExtends` 会先调 DefaultTheme 的再调入口的）。钩子文件 `.vitepress/theme-user.ts` 放在 **theme 目录之外**：`detectThemeState` 只扫 `theme/`，所以它**不影响两级门控**（有它照样生成富页脚/区块）。生命周期三条规则：**播种仅在缺失时**（`planThemeFiles` 查 `findUserExt`，缺失才进 plan——已有 `.ts/.mts/.js/.mjs` 任一即算存在）；**不带 `THEME_MARKER`**（靠 sync 的 `existed && !isStudioThemeFile` 分支天然保护，用户改了绝不回写、清空主题也不删，是用户内容）；**清空主题时 theme-user.ts 保留**（下次启用主题重新播种逻辑自然衔接）。glob 零匹配返回空对象——文件不存在/被删都不炸构建，用户新建后**下次构建即生效**，无需回 Studio 保存。入口只在 `hasThemeContent` 时生成（空 theme 不播种，钩子无处挂载）。custom 态 Studio 不产入口，钩子由用户自有主题自理。回归锁：`scripts/theme.test.ts` 的「入口 glob」「仅缺失时播种」「不带标记」「不清空时保留/删除后重播种」「不影响门控」五组断言。
 - **悬空 theme 目录 = 整站构建炸**（vitepress 源码 `themeDir = exists(.vitepress/theme) ? userThemeDir : DEFAULT`）：目录只要存在（哪怕没有 index 入口）`@theme/index` 就解析失败。所以 Studio 创建的目录记 `themeDirCreated`，清空主题时必须 rmdir（`scripts/theme.test.ts` 有回归锁）。
 - **色阶派生** `shared/colorScale.ts`（前后端共用纯函数）：单 accent → `--vp-c-brand-1/2/3 + soft`，brand-1 对浅色模式白底 / 深色模式 `#1e1e1e` 步进逼近至 WCAG ≥4.5；`buildPaletteCss` 另按预设输出 hero 渐变 token、footer.enabled 时附 `.VPFooter{display:none}` 防双页脚。预设目录 `shared/themePresets.ts`（default 不改色 + ocean/forest/violet/rose/amber）。
 - 前端 `ThemeView.vue` 5 Tab：**主题外观**（预设 + 品牌配色 + 实时预览，颜色集中一处）、**首页配置**（仅 VitePress 官方 hero/features，HomeConfigView 写 index.md，用自己的保存栏）、**首页区块**（CTA 横幅 / 卡片组 / 图片墙，HomeBlocksEditor 写 theme.homeBlocks）、**页脚**、**广告位**（官方 Carbon Ads + 自定义广告卡片）。两条保存流按 Tab 分开，全局 `ConfigSaveBar` 只在写 `studio.config` 的 Tab 显示，避免首页配置出现两个保存按钮。孤儿文件走 `POST /api/theme/cleanup`（先备份）。
-- **广告位（始终并存，对齐 Pinia 官方站）**：官方部分只可视化 `themeConfig.carbonAds`（`code`/`placement`；`format` 本机 1.6.4 不消费，UI 置灰说明），写进 studio.config.json 后由托管包装 spread 给 VitePress，`__CARBON__` 构建宏自动生效——**不走 features 运行时、不需 bump `FEATURES_RUNTIME_MARKER`**。自定义部分存 `theme.ads`，由生成态主题的 `StudioAds.vue` 渲染进 `VPDocAside` 的 `#aside-ads-before` 插槽，**在原生 `VPDocAsideCarbonAds` 卡片上方**；自定义图片建议本地上传（`public/images/`），外链统一 `rel="sponsored noopener noreferrer" target="_blank"`，每张卡固定显示「广告」角标（《互联网广告管理办法》第 9 条要求可识别性，UI 不提供关闭入口）。两个限制在 UI 里如实说明：右侧 aside 在 <1280px（有侧栏）不显示（手机端看不到）；`custom` 态无法注入卡片（门控提示）。本机 1.6.4 的 `VPCarbonAds` 无加载失败回调，Carbon CDN 在国内失败会留空卡，但自定义卡片照常显示。新增单测锁 `scripts/theme.test.ts`：仅 ads 也生成布局、`#aside-ads-before` 落点、广告角标与 sponsored 链接、空条目过滤、custom 态 skipped、增删同步与悬空目录 rmdir。
+- **广告位（始终并存，对齐 Pinia 官方站）**：官方部分只可视化 `themeConfig.carbonAds`（`code`/`placement`；`format` 本机 1.6.4 不消费，UI 置灰说明），写进 studio.config.json 后由托管包装 spread 给 VitePress，`__CARBON__` 构建宏自动生效——**不走 features 运行时、不需 bump `FEATURES_RUNTIME_MARKER`**。自定义部分存 `theme.ads`，由生成态主题的 `StudioAds.vue` 渲染进 `VPDocAside` 的 `#aside-ads-before` 插槽，**在原生 `VPDocAsideCarbonAds` 卡片上方**；**只保留图片与链接两个字段**（`StudioAdItem.title/description` 降级为历史字段：作图片 alt 与无图时的兜底文案，UI 不再提供输入），卡片即图片本身、整卡点击跳转，外链统一 `rel="sponsored noopener noreferrer" target="_blank"`。**单列铺满 aside 宽度**（两列时每张卡太窄、图片看不清），圆角 7px，**无「广告」角标**。两个限制在 UI 里如实说明：右侧 aside 在 <1280px（有侧栏）不显示（手机端看不到）；`custom` 态无法注入卡片（门控提示）。本机 1.6.4 的 `VPCarbonAds` 无加载失败回调，Carbon CDN 在国内失败会留空卡，但自定义卡片照常显示。回归锁：`scripts/theme.test.ts` 的「单列 CSS」「7px 圆角」「无角标」「空条目过滤」断言。
 - **公安备案**：`footer.policeCode` 存用户填写的**完整备案文字**（如「陕公网安备 61040402000129 号」），与 ICP 备案一样只存文本；生成的 `StudioFooter.vue` 在其前面自动插入官方图标 `https://www.sssi.cn/images/beian.png`（加载失败隐藏图标，文字与链接保留），链接指向 `https://beian.mps.gov.cn/`。项目未上线，无需兼容旧版纯数字写法（`scripts/theme.test.ts` 有回归锁）。
-- **首页区块 / 页脚的版心**：必须复刻官方 `VPHero`/`VPFeatures` 的几何——**外层留白 24 / 48(≥640) / 64(≥960)，内层 `max-width: 1152px; margin: 0 auto`**。旧写法把 24px 放在 1152 内侧，实际内容只有 1104px 且小屏留白与官方不齐；页脚旧 `max-width: 1280px` 同样对不齐。三者（hero/features/首页区块/富页脚）共用同一条 1152 内容列才显专业。卡片列数随条目数走 1/2/3/4（对齐官方 features grid），图片墙 2/3/4 列并支持说明浮层。富页脚只在 `frontmatter.layout === 'home'` 渲染——文档页带侧边栏时官方页脚本就隐藏，Studio 的也不该尴尬地出现在文末（`scripts/theme.test.ts` 回归锁）。模板改动不需要 bump manifest 版本：`syncThemeFiles` 按内容比对，下次 `/api/config/apply` 自动更新生成文件。
+- **首页区块 / 页脚的版心**：必须复刻官方 `VPHero`/`VPFeatures` 的几何——**外层留白 24 / 48(≥640) / 64(≥960)，内层 `max-width: 1152px; margin: 0 auto`**。旧写法把 24px 放在 1152 内侧，实际内容只有 1104px 且小屏留白与官方不齐；页脚旧 `max-width: 1280px` 同样对不齐。三者（hero/features/首页区块/富页脚）共用同一条 1152 内容列才显专业。**圆角统一 12px**（CTA / 卡片组 / 图片墙），CTA 用纯色 `--vp-c-bg-soft`、**不加渐变**；卡片组改为**横排版式**（左图标 + 右侧「两位序号 01 → 标题 → 描述」），刻意与官方 `VPFeatures` 的纵排特性卡拉开差异。卡片列数随条目数走 1/2/3/4（对齐官方 features grid），图片墙 2/3/4 列并支持说明浮层。富页脚只在 `frontmatter.layout === 'home'` 渲染——文档页带侧边栏时官方页脚本就隐藏，Studio 的也不该尴尬地出现在文末；`.studio-footer-info` 文案**右对齐**（`align-items: flex-end` + `text-align: right`，窄屏堆叠时靠 `align-self: stretch` 保持右缘）（`scripts/theme.test.ts` 回归锁）。模板改动不需要 bump manifest 版本：`syncThemeFiles` 按内容比对，下次 `/api/config/apply` 自动更新生成文件。
+
+### 4.9 老项目首次接入引导（lib/onboarding.ts + views/ProjectView.vue）
+
+**问题**：老项目（用了一段时间、`config.mts` 里有手写配置）首次进后台是「未接入」态，而接管向导的入口只是「快捷入口」卡片标题栏上的一个小按钮——**用户找不到**。上一次只是把按钮从 status-line 挪到标题栏（`ProjectView.vue` 里有那段注释），治标不治本：根因是进后台时没有任何东西告诉他「先做这一步，否则你改的配置不生效」。
+
+**行为**：首次进入自动弹一次迁移接管向导；关闭后降级为概览页顶部的醒目引导卡片（三个按钮：运行向导 / 仅接入 / 不再提示）。
+
+**触发判定必须精确**（`needsAttachPrompt`，四条全中才引导）：
+
+```
+setupRequired=false  ·  attachMode='none'  ·  configRelPath 非空  ·  studioConfigExists=false
+```
+
+- **`studioConfigExists` 是防误弹的关键**：新项目走初始化向导时 `setupTakeover` 会自动播种 `studio.config.json`，天然不满足 → 不弹；用户退出托管后再进来也不弹（配置文件还在）。已接入的项目 `attachMode ≠ 'none'` 同样排除。
+- **向导一打开就会跑 `/api/migrate/preview`**（目标项目自带 esbuild 打包 + import 求值快照，有子进程开销），所以**绝不能每次进后台都弹**——这就是状态要持久化的原因。
+
+**状态存 localStorage，键按项目根目录隔离**（`vp-studio:onboarding:<root>`），两个标记各自独立：
+
+| 标记 | 置位时机 | 作用 |
+| --- | --- | --- |
+| `migratePrompted` | 向导弹窗被**任何方式**关闭（取消 / Esc / 应用成功） | 之后不再自动弹 |
+| `cardDismissed` | 用户点卡片「不再提示」 | 不再显示引导卡片 |
+
+- **点「不再提示」必须两个一起置**（`dismissAttachPrompt`）：只藏卡片的话 `migratePrompted` 仍是 false，下次刷新照样弹向导，与字面承诺自相矛盾。有回归锁。
+- **异常路径宁可多弹一次，不可漏掉引导**：拿不到 localStorage（隐私模式）、存量内容不是 JSON、写入抛配额异常 → 一律退回「首次」状态或静默降级为内存态，**绝不崩、绝不静默丢引导**。
+- 判定与状态读写全是纯函数（无 Vue 依赖），`ProjectView.vue` 只做接线；向导弹窗用 `:show` + `@update:show` 而非 `v-model`，因为关闭时要落 `migratePrompted` 标记。
+
+单测 `scripts/onboarding.test.ts`（21 项，`npm test` 一起跑）：判定边界（已托管/已注入/向导态/无配置/已播种各自排除）、键按根隔离、patch 合并语义、「不再提示」两标记一起置、storage 为 null / 内容损坏 / 写入抛异常的降级路径。
 
 ## 五、REST API 一览（全部定义在 server/index.ts，按注释分组）
 

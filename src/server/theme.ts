@@ -8,6 +8,7 @@
  *   + theme/studio/theme-data.mjs（config.theme 派生的纯数据）
  *   + theme/studio/palette.css（buildPaletteCss 派生的色阶）
  *   + theme/studio/studio.css（区块/页脚静态样式）
+ *   + .vitepress/theme-user.ts（播种的用户扩展钩子，主题生成时创建、内容归用户所有，永不覆盖）
  * 所有生成文件首行带 THEME_MARKER；manifest 记录在 .vitepress/.studio/theme-manifest.json，
  * 同步幂等、删除前校验标记、目录清空后 rmdir ——
  * ⚠️ .vitepress/theme/ 目录只要存在（哪怕没有 index 入口）@theme/index 就解析失败、整站构建报错，
@@ -16,7 +17,9 @@
  * 项目已有自定义主题（themeState=custom）→ 不生成任何文件，
  * 只把 palette 写到 .vitepress/.studio/theme-palette.css，由托管包装的 features 运行时追加进 head。
  *
- * 权限模型与 managed.ts 相同：只碰 .vitepress/theme/ 与 .vitepress/.studio/。
+ * 权限模型与 managed.ts 相同：只碰 .vitepress/theme/、.vitepress/.studio/ 与 .vitepress/theme-user.ts。
+ * （theme-user.ts 是用户扩展点：detectThemeState 只扫 theme/ 目录，故它不影响两级门控；
+ *   播种内容不带 THEME_MARKER，靠 sync 的「非 Studio 文件绝不覆盖」逻辑天然保护用户修改。）
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -180,6 +183,11 @@ function gridCols(items: any[] | undefined): number {
   const n = Array.isArray(items) ? items.length : 1
   return Math.min(Math.max(n, 1), 4)
 }
+
+// 序号按两位补零（01 / 02 …），与编号型卡片版式一致
+function padIndex(i: number): string {
+  return String(i + 1).padStart(2, '0')
+}
 </script>
 
 <template>
@@ -215,8 +223,11 @@ function gridCols(items: any[] | undefined): number {
             :target="isExternal(c.link) ? '_blank' : undefined"
           >
             <span v-if="c.icon" class="studio-card-icon"><img :src="c.icon" alt="" /></span>
-            <h3 class="studio-card-title">{{ c.title }}</h3>
-            <p v-if="c.details" class="studio-card-details">{{ c.details }}</p>
+            <span class="studio-card-body">
+              <span class="studio-card-index">{{ padIndex(ci) }}</span>
+              <h3 class="studio-card-title">{{ c.title }}</h3>
+              <p v-if="c.details" class="studio-card-details">{{ c.details }}</p>
+            </span>
           </a>
         </div>
       </div>
@@ -265,7 +276,7 @@ function isExternal(link: string): boolean {
 
 <template>
   <div v-if="items && items.length" class="studio-ads">
-    <div class="studio-ads-grid" :class="{ 'is-single': items.length === 1 }">
+    <div class="studio-ads-grid">
       <component
         :is="urlOf(item.link) ? 'a' : 'div'"
         v-for="(item, i) in items"
@@ -275,8 +286,6 @@ function isExternal(link: string): boolean {
         :target="isExternal(urlOf(item.link)) ? '_blank' : undefined"
         :rel="isExternal(urlOf(item.link)) ? 'sponsored noopener noreferrer' : undefined"
       >
-        <!-- 国内《互联网广告管理办法》要求广告可识别：角标常驻，不提供关闭入口 -->
-        <span class="studio-ad-badge">广告</span>
         <img
           v-if="urlOf(item.image)"
           class="studio-ad-image"
@@ -284,9 +293,9 @@ function isExternal(link: string): boolean {
           :alt="item.title || ''"
           loading="lazy"
         />
-        <span class="studio-ad-text">
-          <span class="studio-ad-title">{{ item.title }}</span>
-          <span v-if="item.description" class="studio-ad-desc">{{ item.description }}</span>
+        <!-- 无图时的文字兜底：优先历史 title，其次直接展示链接，绝不渲染空白卡 -->
+        <span v-else class="studio-ad-text">
+          <span class="studio-ad-title">{{ item.title || item.description || urlOf(item.link) }}</span>
         </span>
       </component>
     </div>
@@ -379,16 +388,14 @@ const STUDIO_CSS = (
   color: var(--vp-c-text-1);
 }
 
-/* CTA 横幅：品牌柔光背景 + 克制的立体感，按钮对齐官方 VPButton 的两级层次 */
+/* CTA 横幅：纯色底 + 克制的立体感，按钮对齐官方 VPButton 的两级层次 */
 .studio-cta {
   position: relative;
   isolation: isolate;
   overflow: hidden;
   border: 1px solid var(--vp-c-divider);
-  border-radius: 20px;
-  background:
-    radial-gradient(120% 160% at 50% -30%, var(--vp-c-brand-soft) 0%, transparent 62%),
-    var(--vp-c-bg-soft);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
   padding: 52px 24px 48px;
   text-align: center;
 }
@@ -457,10 +464,12 @@ const STUDIO_CSS = (
 }
 .studio-card {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 16px;
   min-width: 0;
   border: 1px solid var(--vp-c-divider);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--vp-c-bg);
   padding: 24px;
   text-decoration: none;
@@ -476,14 +485,23 @@ const STUDIO_CSS = (
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   width: 44px;
   height: 44px;
-  margin-bottom: 16px;
   border-radius: 12px;
   background: var(--vp-c-brand-soft);
   overflow: hidden;
 }
 .studio-card-icon img { width: 24px; height: 24px; object-fit: contain; }
+.studio-card-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.studio-card-index {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  color: var(--vp-c-text-3);
+  margin-bottom: 4px;
+}
 .studio-card-title {
   font-size: 16px;
   font-weight: 600;
@@ -492,23 +510,11 @@ const STUDIO_CSS = (
   color: var(--vp-c-text-1);
 }
 .studio-card-details {
-  flex: 1;
   font-size: 14px;
   line-height: 1.7;
   color: var(--vp-c-text-2);
   margin: 0;
 }
-.studio-card::after {
-  content: '→';
-  display: block;
-  margin-top: 14px;
-  font-size: 16px;
-  line-height: 1;
-  color: var(--vp-c-brand-1);
-  opacity: 0.45;
-  transition: opacity 0.25s, transform 0.25s;
-}
-.studio-card:hover::after { opacity: 1; transform: translateX(4px); }
 .studio-card:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
 
 /* 图片墙：2/3/4 列响应式，悬停轻微放大 + 可选说明浮层 */
@@ -520,7 +526,7 @@ const STUDIO_CSS = (
   display: block;
   overflow: hidden;
   border: 1px solid var(--vp-c-divider);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--vp-c-bg-soft);
   transition: transform 0.25s, border-color 0.25s, box-shadow 0.25s;
 }
@@ -552,8 +558,8 @@ const STUDIO_CSS = (
 }
 .studio-gallery-item:hover .studio-gallery-caption { opacity: 1; transform: translateY(0); }
 @media (prefers-reduced-motion: reduce) {
-  .studio-cta-btn, .studio-card, .studio-card::after, .studio-gallery-item,
-  .studio-gallery-item img, .studio-gallery-caption { transition: none; }
+  .studio-cta-btn, .studio-card,
+  .studio-gallery-item, .studio-gallery-item img, .studio-gallery-caption { transition: none; }
 }
 
 /* ---------- Studio 富页脚 ---------- */
@@ -578,34 +584,44 @@ const STUDIO_CSS = (
   gap: 20px 32px;
 }
 .studio-footer-logo { height: 40px; width: auto; flex-shrink: 0; }
-.studio-footer-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.studio-footer-links { display: flex; flex-wrap: wrap; gap: 18px; margin: 0 0 4px; font-size: 13px; }
+/* 文案整体靠右：链接/版权/备案三行都对齐到内容列右缘 */
+.studio-footer-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  align-items: flex-end;
+  text-align: right;
+}
+.studio-footer-links { display: flex; flex-wrap: wrap; gap: 18px; margin: 0 0 4px; font-size: 13px; justify-content: flex-end; }
 .studio-footer-links a { color: var(--vp-c-text-2); text-decoration: none; transition: color 0.25s; }
 .studio-footer-links a:hover { color: var(--vp-c-brand-1); }
 .studio-footer-copyright,
 .studio-footer-beian { font-size: 13px; color: var(--vp-c-text-3); margin: 0; line-height: 1.6; }
-.studio-footer-beian { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.studio-footer-beian { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: flex-end; }
 .studio-footer-beian a { color: var(--vp-c-text-3); text-decoration: none; transition: color 0.25s; }
 .studio-footer-beian a:hover { color: var(--vp-c-brand-1); }
 .studio-footer-police { display: inline-flex; align-items: center; gap: 6px; }
 .studio-footer-beian-icon { height: 20px; width: auto; flex-shrink: 0; }
 @media (max-width: 640px) {
   .studio-footer-inner { flex-direction: column; align-items: flex-start; }
+  /* 窄屏改为整列堆叠时仍保持右对齐，避免退回左缘 */
+  .studio-footer-info { align-self: stretch; }
 }
 
 /* ---------- Studio 自定义广告位（#aside-ads-before，原生 Carbon Ads 在其下方） ---------- */
+/* 单列铺满 aside 宽度：两列时每张卡太窄，图片缩成一团看不清 */
 .studio-ads { margin-bottom: 16px; }
-.studio-ads-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.studio-ads-grid.is-single { grid-template-columns: minmax(0, 1fr); }
+.studio-ads-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .studio-ad-card {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding: 12px;
+  padding: 8px;
   border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
+  border-radius: 7px;
   background: var(--vp-c-bg-soft);
   color: var(--vp-c-text-1);
   text-decoration: none;
@@ -613,19 +629,7 @@ const STUDIO_CSS = (
 }
 a.studio-ad-card:hover { border-color: var(--vp-c-brand-1); background: var(--vp-c-bg); }
 a.studio-ad-card:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
-.studio-ad-badge {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  padding: 1px 4px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 3px;
-  background: var(--vp-c-bg);
-  font-size: 10px;
-  line-height: 1.4;
-  color: var(--vp-c-text-3);
-}
-.studio-ad-image { display: block; width: 100%; max-height: 96px; object-fit: contain; border-radius: 6px; }
+.studio-ad-image { display: block; width: 100%; max-height: 96px; object-fit: contain; border-radius: 5px; }
 .studio-ad-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .studio-ad-title { font-size: 12px; font-weight: 600; line-height: 1.45; color: var(--vp-c-text-1); }
 .studio-ad-desc { font-size: 11px; line-height: 1.5; color: var(--vp-c-text-2); }
@@ -633,19 +637,76 @@ a.studio-ad-card:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline
 `
 )
 
+/**
+ * 用户扩展钩子文件名（theme 目录之外，detectThemeState 不扫描 → 不影响两级门控）。
+ * glob 模式与 buildEntryContent 中的 import.meta.glob 保持一致。
+ */
+const USER_EXT_EXTS = ['ts', 'mts', 'js', 'mjs'] as const
+const USER_EXT_GLOB = `../theme-user.{${USER_EXT_EXTS.join(',')}}`
+
+/** 查找已存在的用户扩展文件（返回相对 vitepressDir 的文件名），不存在返回 null */
+function findUserExt(vitepressDir: string): string | null {
+  for (const ext of USER_EXT_EXTS) {
+    const name = `theme-user.${ext}`
+    if (fs.existsSync(path.join(vitepressDir, name))) return name
+  }
+  return null
+}
+
+/**
+ * 播种的用户扩展模板：**不带 THEME_MARKER** —— 一旦创建即归用户所有，
+ * sync 的 `existed && !isStudioThemeFile` 分支保证用户的修改永不被回写，
+ * toDelete/cleanup 也因无标记而永不删除。
+ * plan 仅在文件缺失时播种（缺失才写 → 用户删除后下次保存会重新播种，自愈入口引用）。
+ */
+function buildUserExtSeed(): string {
+  return `// VitePress Studio 初始化的用户扩展钩子 —— 此文件归你所有：
+// Studio 只在文件缺失时重新播种，永不覆盖、永不删除你的修改。
+//
+// 用途一：全局注册文档组件。注册后所有 .md 页面可直接写 <组件名 />，无需逐页 import。
+//         组件文件请放在文档目录（如 docs/components/ToolCards.vue），不要放进 .vitepress/theme/（归 Studio 管理）。
+// 用途二：其他 enhanceApp 逻辑（router/siteData 等）。
+//
+// 完整示例：
+//   import type { EnhanceAppContext } from 'vitepress'
+//   import ToolCards from '../components/ToolCards.vue'
+//   export function enhanceApp({ app }: EnhanceAppContext) {
+//     app.component('ToolCards', ToolCards)
+//   }
+export function enhanceApp(): void {
+  // 在这里注册你的全局组件，例如：app.component('ToolCards', ToolCards)
+}
+`
+}
+
 function buildEntryContent(paletteExists: boolean, needLayout: boolean): string {
   const lines = [
     comment('.mts'),
     "import DefaultTheme from 'vitepress/theme'",
+    "import type { EnhanceAppContext } from 'vitepress'",
     ...(needLayout ? ["import './studio/studio.css'"] : []),
     ...(paletteExists ? ["import './studio/palette.css'"] : []),
-    ''
+    ...(needLayout ? ["import StudioLayout from './studio/StudioLayout.vue'"] : []),
+    '',
+    '// 用户扩展钩子：.vitepress/theme-user.{ts,mts,js,mjs} 存在时自动加载其 enhanceApp（全局注册文档组件等）。',
+    '// glob 零匹配返回空对象 —— 文件不存在或被删除都不会炸构建，新建后下次构建即生效，无需回 Studio 保存。',
+    `const userModules = import.meta.glob('${USER_EXT_GLOB}', { eager: true })`,
+    '',
+    'export default {',
+    '  extends: DefaultTheme,',
+    ...(needLayout ? ['  Layout: StudioLayout,'] : []),
+    '  async enhanceApp(ctx: EnhanceAppContext) {',
+    '    for (const mod of Object.values(userModules)) {',
+    '      const m = mod as {',
+    '        enhanceApp?: (c: EnhanceAppContext) => void | Promise<void>',
+    '        default?: { enhanceApp?: (c: EnhanceAppContext) => void | Promise<void> }',
+    '      }',
+    '      const fn = m.enhanceApp ?? m.default?.enhanceApp',
+    "      if (typeof fn === 'function') await fn(ctx)",
+    '    }',
+    '  }',
+    '}'
   ]
-  if (needLayout) {
-    lines.push("import StudioLayout from './studio/StudioLayout.vue'", '', 'export default {', '  extends: DefaultTheme,', '  Layout: StudioLayout', '}')
-  } else {
-    lines.push('export default {', '  extends: DefaultTheme', '}')
-  }
   return lines.join('\n') + '\n'
 }
 
@@ -664,11 +725,11 @@ function buildThemeDataContent(config: StudioConfig): string {
   const homeBlocks = Array.isArray(theme.homeBlocks)
     ? theme.homeBlocks.filter((b) => b && (b.type === 'cta' || b.type === 'cards' || b.type === 'gallery'))
     : []
-  // 自定义广告：只把有标题且有可展示内容的条目派生给主题组件（防御性过滤）
+  // 自定义广告：只保留图片与链接两个字段，条目须至少有一项可展示内容（防御性过滤）
   const ads = theme.ads?.enabled && Array.isArray(theme.ads.items)
     ? theme.ads.items
-        .filter((it) => it && typeof it.title === 'string' && it.title.trim() && (it.image || it.description || it.link))
-        .map((it) => ({ image: it.image || '', title: it.title, description: it.description || '', link: it.link || '' }))
+        .filter((it) => it && (it.image || it.link))
+        .map((it) => ({ image: it.image || '', title: it.title || '', description: '', link: it.link || '' }))
     : []
   const data = { footer, homeBlocks, ads }
   return `${comment('.mjs')}\nexport default ${JSON.stringify(data, null, 2)}\n`
@@ -709,6 +770,8 @@ export function planThemeFiles(vitepressDir: string, config: StudioConfig): Them
   if (themeActive) {
     const paletteExists = palette !== ''
     files.set('theme/index.mts', buildEntryContent(paletteExists, needLayout))
+    // 播种用户扩展钩子（仅缺失时写入；已有则不进 plan，用户内容绝不被触碰）
+    if (!findUserExt(vitepressDir)) files.set('theme-user.ts', buildUserExtSeed())
     if (paletteExists) files.set('theme/studio/palette.css', `${comment('.css')}\n${palette}`)
     if (needLayout) {
       files.set('theme/studio/studio.css', STUDIO_CSS)

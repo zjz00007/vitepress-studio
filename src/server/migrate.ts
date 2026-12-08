@@ -194,6 +194,27 @@ export function seedColumns(cfg: StudioConfig): Record<string, { label: string }
   return out
 }
 
+/**
+ * 把栏目播种应用到 proposed：数据源取「求值快照优先、磁盘 proposed 兜底」的 themeConfig。
+ *
+ * 栏目中文名是核心数据，不能依赖 themeConfig 是否被勾选接管：未勾选时侧边栏留在 config.mts
+ * 照常生效，但 proposed 里没有 sidebar —— 直接用 proposed 播种会一条都种不上，
+ * 栏目管理整页退回英文目录名（接管后「中文名没过来」的根因）。
+ * 快照是求值后的生效配置，nav/sidebar 永远在；已勾选接管时两者本就是同一份对象。
+ * 返回播种结果供接口回传（columnsSeed），proposed.columns 同步写入以便 diff 展示。
+ */
+export function applyColumnsSeed(
+  proposed: StudioConfig,
+  snapshot: Record<string, unknown>
+): Record<string, { label: string }> {
+  const themeConfig = (snapshot.themeConfig ?? proposed.themeConfig) as StudioConfig['themeConfig']
+  const seed = seedColumns(themeConfig ? ({ themeConfig } as StudioConfig) : ({} as StudioConfig))
+  if (Object.keys(seed).length > 0) {
+    proposed.columns = { ...seed, ...proposed.columns }
+  }
+  return seed
+}
+
 function detectFeaturesHint(src: string, cfg: Record<string, unknown>): MigrateFeaturesHint {
   return {
     llms: /\bllms\b/i.test(src) || 'llms' in cfg,
@@ -335,10 +356,8 @@ export async function buildMigratePreview(input: MigratePreviewInput): Promise<M
     }
   }
 
-  const columnsSeed = seedColumns(proposed)
-  if (Object.keys(columnsSeed).length > 0) {
-    proposed.columns = { ...columnsSeed, ...proposed.columns }
-  }
+  // 栏目播种与 themeConfig 勾选解耦：数据源用求值快照（见 applyColumnsSeed）
+  const columnsSeed = applyColumnsSeed(proposed, cfg)
   if (input.features) proposed.features = input.features
 
   // ---- keep：不接管、留在 config.mts 的键 ----

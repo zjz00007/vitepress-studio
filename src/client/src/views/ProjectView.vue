@@ -6,10 +6,23 @@ import { loadAll, navigate, useStudio } from '../store'
 import { columnOptions } from '../lib/columns'
 import { reportSmoke } from '../lib/smoke'
 import MigrateWizardModal from '../components/MigrateWizardModal.vue'
+import {
+  ATTACH_PROMPT_DEFAULT,
+  defaultPromptStorage,
+  dismissAttachPrompt,
+  needsAttachPrompt,
+  readAttachPrompt,
+  writeAttachPrompt,
+  type AttachPromptState
+} from '../lib/onboarding'
 import type { DiffEntry, ManagedPreviewResponse, ShadowPreviewResponse } from '../../../shared/types'
 
 const studio = useStudio()
 const { message, dialog } = createDiscreteApi(['message', 'dialog'])
+
+/** 构建期注入的版本号（vite.config.client.ts define → package.json version） */
+const studioVersion = __STUDIO_VERSION__
+const copyrightYear = new Date().getFullYear()
 
 // ---------- 图标（与原型 icon sprite 同源） ----------
 const icons: Record<string, string> = {
@@ -65,6 +78,12 @@ onMounted(async () => {
     .catch(() => {})
   void api.listBackups().then((r) => (backupCount.value = (r.records as unknown[]).length)).catch(() => {})
   void api.buildStatus().then((r) => (build.value = r)).catch(() => {})
+
+  // 老项目首次进入：自动弹一次迁移接管向导（已提示过 / 已接入则只展示卡片）
+  loadPromptState()
+  if (needsPrompt.value && !promptState.value.migratePrompted) {
+    showMigrateModal.value = true
+  }
 })
 
 /** 快捷入口（与原型一致：动宾短语 + 图标） */
@@ -135,6 +154,43 @@ function exitManaged(): void {
 // ---------- 迁移接管向导（求值快照 + 混合接管） ----------
 const showMigrateModal = ref(false)
 
+// ---------- 老项目首次接入引导 ----------
+// 判定与「记住是否提示过」都是纯函数（lib/onboarding.ts），此处只做接线。
+// 自动弹一次的前提是 needsAttachPrompt —— 新项目由 setupTakeover 播种过
+// studio.config.json，天然不满足，不会被误弹。
+const promptRoot = computed(() => studio.project?.root ?? '')
+const needsPrompt = computed(() =>
+  needsAttachPrompt({
+    setupRequired: studio.setupRequired,
+    attachMode: studio.attachMode,
+    configRelPath: studio.project?.configRelPath ?? null,
+    studioConfigExists: studio.studioConfigExists
+  })
+)
+const promptState = ref<AttachPromptState>({ ...ATTACH_PROMPT_DEFAULT })
+
+function loadPromptState(): void {
+  promptState.value = readAttachPrompt(defaultPromptStorage(), promptRoot.value)
+}
+
+/**
+ * 卡片上的「不再提示」：语义在 lib/dismissAttachPrompt（两个标记一起置位，
+ * 否则下次刷新仍会自动弹向导）。向导仍可从快捷入口手动打开。
+ */
+function dismissPromptCard(): void {
+  promptState.value = dismissAttachPrompt(defaultPromptStorage(), promptRoot.value)
+}
+
+/** 向导弹窗被任何方式关闭（取消 / Esc / 应用成功）都记为已提示过，之后不再自动弹 */
+function onMigrateShowUpdate(v: boolean): void {
+  showMigrateModal.value = v
+  if (!v) {
+    promptState.value = writeAttachPrompt(defaultPromptStorage(), promptRoot.value, {
+      migratePrompted: true
+    })
+  }
+}
+
 // ---------- 遮蔽键接管：把 config.mts 的字面量键交给 Studio 管理 ----------
 const showShadowModal = ref(false)
 const shadowPreview = ref<ShadowPreviewResponse | null>(null)
@@ -200,6 +256,29 @@ function diffValue(v: unknown): string {
 
 <template>
   <div>
+    <!-- 老项目接入引导：自动弹过向导后（或已点「不再提示」）降级为这张卡片。
+         判定 needsAttachPrompt 已排除已接入 / 新项目，所以不会对正常项目常驻。 -->
+    <NAlert
+      v-if="needsPrompt && !promptState.cardDismissed"
+      type="warning"
+      title="这个项目还没接入 Studio"
+      style="margin-bottom: 16px"
+    >
+      <div style="font-size: 13px; line-height: 1.7">
+        当前是<b>未接入</b>状态：你在 Studio 里改的配置不会生效（会被
+        <span class="mono">{{ studio.project?.configRelPath }}</span> 里的手写配置盖住）。
+        建议先运行<b>迁移接管向导</b>——它会把你现有的配置吸收进 Studio 并自动接入，全程 diff 预览 + 备份，可回滚。
+      </div>
+      <div style="margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+        <NButton size="small" type="primary" @click="showMigrateModal = true">
+          运行迁移接管向导
+        </NButton>
+        <NButton size="small" :loading="managedBusy" @click="openManagedFlow">仅接入，不吸收配置</NButton>
+        <NButton size="small" quaternary @click="dismissPromptCard">不再提示</NButton>
+        <span style="font-size: 12px; color: var(--text3)">两者都先展示 diff、自动备份，可随时回滚</span>
+      </div>
+    </NAlert>
+
     <NAlert v-if="studio.project && studio.project.shadowedKeys.length > 0" type="warning" title="配置被 config.mts 遮蔽" style="margin-bottom: 16px">
       <div style="font-size: 13px; line-height: 1.7">
         {{ studio.project.configRelPath }} 中仍存在字面量配置（{{ studio.project.shadowedKeys.join('、') }}），
@@ -377,6 +456,12 @@ function diffValue(v: unknown): string {
       </NButton>
     </div>
 
+    <!-- 版权 / 版本：打开后台即可确认当前跑的是哪个版本 -->
+    <div class="ov-foot">
+      <span>© {{ copyrightYear }} VitePress Studio</span>
+      <span class="ov-foot-ver mono">v{{ studioVersion }}</span>
+    </div>
+
     <!-- 托管模式接入/切换确认（变更预览硬绑定：展示将生成的完整文件） -->
     <NModal
       :show="showManagedModal"
@@ -405,11 +490,23 @@ function diffValue(v: unknown): string {
       </div>
     </NModal>
 
-    <MigrateWizardModal v-model:show="showMigrateModal" />
+    <!-- :show + @update:show 而非 v-model：关闭时要落「已提示过」标记（见 onMigrateShowUpdate） -->
+    <MigrateWizardModal :show="showMigrateModal" @update:show="onMigrateShowUpdate" />
   </div>
 </template>
 
 <style scoped>
+.ov-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 28px;
+  padding-top: 14px;
+  font-size: 12px;
+  color: var(--text3);
+}
+.ov-foot-ver { color: var(--text3); }
 .shadow-diff {
   border: 1px solid var(--border);
   border-radius: 8px;

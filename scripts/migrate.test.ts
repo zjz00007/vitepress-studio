@@ -4,7 +4,7 @@
  * P1-4（迁移完成后黄色警告条误报）的回归防线。跑法：npm test
  */
 import assert from 'node:assert/strict'
-import { planAttach, seedColumns } from '../src/server/migrate.js'
+import { applyColumnsSeed, planAttach, seedColumns } from '../src/server/migrate.js'
 import { detectShadowedConfigKeys } from '../src/server/adopt.js'
 import { STUDIO_MANAGED_KEYS } from '../src/server/studioConfig.js'
 import type { StudioConfig } from '../src/shared/types.js'
@@ -218,6 +218,51 @@ ok('组中组也会被遍历到（同一目录先遇到的分组胜出）', () =
 ok('sidebar 为数组 / 缺 themeConfig 时安全返回空对象', () => {
   assert.deepEqual(seedColumns(scfg([])), {})
   assert.deepEqual(seedColumns({} as StudioConfig), {})
+})
+
+console.log('[migrate] applyColumnsSeed：播种与 themeConfig 勾选解耦')
+
+/** 求值快照里永远有 nav/sidebar，与 themeConfig 是否被勾选接管无关 */
+const SNAPSHOT_THEME = {
+  nav: [{ text: '技术分享', link: '/tech' }],
+  sidebar: {
+    '/tech/': [
+      { text: '规范与指南', items: [{ text: 'a', link: '/tech/guide/a' }] },
+      { text: '开发实践', items: [{ text: 'b', link: '/tech/dev/b' }] }
+    ]
+  }
+}
+
+ok('themeConfig 未勾选接管（proposed 没有 sidebar）时仍从快照播种', () => {
+  const proposed = {} as StudioConfig
+  const seed = applyColumnsSeed(proposed, { themeConfig: SNAPSHOT_THEME })
+  assert.equal(seed.tech?.label, '技术分享')
+  assert.equal(seed['tech/guide']?.label, '规范与指南')
+  assert.equal(seed['tech/dev']?.label, '开发实践')
+  // 同步写进 proposed，diff 弹窗里可见、随 apply 落盘
+  assert.equal(proposed.columns?.['tech/guide']?.label, '规范与指南')
+})
+
+ok('快照没有 themeConfig 时退回磁盘 proposed 的侧边栏', () => {
+  const proposed = {
+    themeConfig: { sidebar: { '/tools/': [{ text: '常用工具', items: [{ text: 'a', link: '/tools/a' }] }] } }
+  } as unknown as StudioConfig
+  const seed = applyColumnsSeed(proposed, {})
+  assert.equal(seed.tools?.label, '常用工具')
+})
+
+ok('proposed 已有的栏目条目不被播种覆盖（只播不改）', () => {
+  const proposed = { columns: { tech: { label: '我的技术栏目' } } } as StudioConfig
+  const seed = applyColumnsSeed(proposed, { themeConfig: SNAPSHOT_THEME })
+  assert.equal(seed.tech?.label, '技术分享') // 播种源仍是快照文案
+  assert.equal(proposed.columns?.tech?.label, '我的技术栏目') // 磁盘已有值优先
+})
+
+ok('两边都没有 themeConfig → 空结果且不建 columns 字段', () => {
+  const proposed = {} as StudioConfig
+  const seed = applyColumnsSeed(proposed, {})
+  assert.deepEqual(seed, {})
+  assert.equal(proposed.columns, undefined)
 })
 
 console.log(`[migrate] ${passed} 项通过`)

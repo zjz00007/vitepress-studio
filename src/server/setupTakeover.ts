@@ -100,6 +100,15 @@ export async function seedStudioConfigAfterSetup(
   const record = proposed as unknown as Record<string, unknown>
   for (const k of stripped.removed) record[k] = snap.config[k]
 
+  // 默认页脚：官方模板的 themeConfig 不含 footer，新装项目预览会没有页脚。
+  // 种一个 VitePress 原生 themeConfig.footer —— 托管包装 spread 后由默认主题直接渲染，
+  // 无需生成 Studio 主题文件；只在已接管 themeConfig（默认主题项目）时补，
+  // custom 主题有自己的布局，不凭空造 themeConfig。
+  if (proposed.themeConfig && !proposed.themeConfig.footer) {
+    const siteTitle = typeof proposed.title === 'string' && proposed.title.trim() ? proposed.title.trim() : '我的站点'
+    proposed.themeConfig.footer = { copyright: `© ${new Date().getFullYear()} ${siteTitle}` }
+  }
+
   const existingWrapper = findWrapper(vpDir)
   const plan = planAttach({
     source: stripped.next,

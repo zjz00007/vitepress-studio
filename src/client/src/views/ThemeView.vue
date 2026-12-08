@@ -180,7 +180,7 @@ function onAdsToggle(on: boolean): void {
 function addAd(): void {
   const a = ensureAds()
   if (!Array.isArray(a.items)) a.items = []
-  a.items.push({ title: '' })
+  a.items.push({ image: '', link: '' })
   markDirty()
 }
 function removeAd(i: number): void {
@@ -195,9 +195,9 @@ function removeAd(i: number): void {
     }
   })
 }
-function setAdField(i: number, key: 'title' | 'description' | 'link', v: string): void {
+function setAdLink(i: number, v: string): void {
   const item = adItems.value[i]
-  if (item) item[key] = v
+  if (item) item.link = v
   markDirty()
 }
 function adImageSrc(src?: string): string | null {
@@ -275,6 +275,11 @@ function cleanup(): void {
         <div class="status-line">
           <NTag size="small" :type="STATE_META[themeState].type">{{ STATE_META[themeState].label }}</NTag>
           <span class="status-desc">{{ STATE_META[themeState].desc }}</span>
+        </div>
+        <div class="hint mt8">
+          文档页组件：逐页 <code>&lt;script setup&gt;</code> import 即可（任何主题下都可用）；需全局注册时在
+          <code>.vitepress/theme-user.ts</code> 导出 <code>enhanceApp</code> 执行 <code>app.component()</code>
+          （首次保存主题时自动播种模板，文件归你所有、Studio 不会覆盖）。
         </div>
         <details v-if="(studio.project?.studioThemeFiles ?? []).length" class="status-files">
           <summary>Studio 已生成的主题文件（{{ studio.project?.studioThemeFiles?.length }}）</summary>
@@ -443,7 +448,6 @@ function cleanup(): void {
             <label class="form-label">公安备案号</label>
             <div class="field-stack">
               <NInput :value="theme.footer?.policeCode" size="small" placeholder="如 陕公网安备 61040402000129 号" @update:value="(v: string) => setFooterField('policeCode', v)" />
-              <span class="hint">填写完整备案信息（含地区、编号与「号」），保存后自动显示公安备案官方图标并链接备案官网</span>
             </div>
           </div>
           <div v-if="theme.footer?.icp || theme.footer?.policeCode" class="beian-preview">
@@ -495,10 +499,9 @@ function cleanup(): void {
           <label class="form-label">Format</label>
           <div class="field-stack">
             <NInput value="classic（当前版本固定）" size="small" disabled />
-            <span class="hint">本机 VitePress 1.6.4 不消费 format；升级到支持该字段的版本后再开放 classic / responsive / cover。</span>
           </div>
         </div>
-        <div class="hint">Carbon CDN 在国内可能加载失败而留下空白卡片；下方自定义广告不受影响，照常展示。</div>
+        <div class="hint">本机 VitePress 1.6.4 不消费 format；升级到支持该字段的版本后再开放 classic / responsive / cover。</div>
       </div>
 
       <div class="card">
@@ -526,15 +529,14 @@ function cleanup(): void {
               <div class="ad-item-grid">
                 <div class="ad-image-col">
                   <button type="button" class="logo-tile ad-image-tile" title="从图片库选择" @click="pickAdImage(i)">
-                    <img v-if="item.image" :src="adImageSrc(item.image) ?? undefined" :alt="item.title" />
+                    <img v-if="item.image" :src="adImageSrc(item.image) ?? undefined" alt="" />
                     <span v-else>+</span>
                   </button>
                   <NButton v-if="item.image" size="tiny" quaternary type="error" @click="clearAdImage(i)">清除图片</NButton>
                 </div>
                 <div class="ad-fields">
-                  <NInput :value="item.title" size="small" placeholder="标题（必填）" @update:value="(v: string) => setAdField(i, 'title', v)" />
-                  <NInput :value="item.description" size="small" placeholder="描述（选填）" @update:value="(v: string) => setAdField(i, 'description', v)" />
-                  <NInput :value="item.link" size="small" placeholder="跳转链接（选填，如 https://…）" @update:value="(v: string) => setAdField(i, 'link', v)" />
+                  <NInput :value="item.link" size="small" placeholder="跳转链接（选填，如 https://…）" @update:value="(v: string) => setAdLink(i, v)" />
+                  <span class="hint">仅需图片与链接：图片本身即广告内容，点击整张卡片跳转。</span>
                 </div>
               </div>
             </div>
@@ -542,7 +544,7 @@ function cleanup(): void {
             <div><NButton size="small" dashed @click="addAd">+ 添加广告</NButton></div>
           </div>
           <div class="notice compliance">
-            每张卡片固定显示「广告」角标（《互联网广告管理办法》要求广告具有可识别性）；外链自动带 <code>rel="sponsored noopener noreferrer"</code>。请勿用于弹窗或诱导点击。
+            单列展示（不与 Carbon Ads 挤在一行）；外链自动带 <code>rel="sponsored noopener noreferrer"</code>。请勿用于弹窗或诱导点击。
           </div>
         </template>
       </div>
