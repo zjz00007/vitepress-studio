@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NAlert, NButton, NCode, NCollapse, NCollapseItem, NModal, createDiscreteApi } from 'naive-ui'
+import { NAlert, NButton, NModal, createDiscreteApi } from 'naive-ui'
 import { api, ApiError } from '../api'
 import { loadAll, navigate, useStudio } from '../store'
 import { columnOptions } from '../lib/columns'
@@ -91,7 +91,7 @@ const entries = [
   { key: 'content', icon: icons.edit, title: '写文章', desc: '新增并编辑文档' },
   { key: 'columns', icon: icons.columns, title: '管栏目', desc: '创建栏目与栏目页' },
   { key: 'media', icon: icons.image, title: '传图片', desc: '媒体库统一管理' },
-  { key: 'theme', icon: icons.layout, title: '配主题', desc: '配色 / 首页 / 页脚' },
+  { key: 'theme', icon: icons.layout, title: '配主题', desc: '配色 / 首页外观' },
   { key: 'build', icon: icons.hammer, title: '构建站点', desc: '生成静态产物' },
   { key: 'backup', icon: icons.database, title: '备份回滚', desc: '查看历史并恢复' }
 ]
@@ -136,7 +136,7 @@ async function confirmManagedEnable(): Promise<void> {
 function exitManaged(): void {
   dialog.warning({
     title: '退出托管模式？',
-    content: '将删除自动生成的 .vitepress/config 包装配置（删除前自动备份），站点将不再加载 Studio 的可视化配置。可随时重新接入。',
+    content: '将删除托管包装配置（删除前自动备份），站点不再加载 Studio 配置。可随时重新接入。',
     positiveText: '退出托管',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -255,7 +255,7 @@ function diffValue(v: unknown): string {
 </script>
 
 <template>
-  <div>
+  <div class="overview-page">
     <!-- 老项目接入引导：自动弹过向导后（或已点「不再提示」）降级为这张卡片。
          判定 needsAttachPrompt 已排除已接入 / 新项目，所以不会对正常项目常驻。 -->
     <NAlert
@@ -265,9 +265,8 @@ function diffValue(v: unknown): string {
       style="margin-bottom: 16px"
     >
       <div style="font-size: 13px; line-height: 1.7">
-        当前是<b>未接入</b>状态：你在 Studio 里改的配置不会生效（会被
-        <span class="mono">{{ studio.project?.configRelPath }}</span> 里的手写配置盖住）。
-        建议先运行<b>迁移接管向导</b>——它会把你现有的配置吸收进 Studio 并自动接入，全程 diff 预览 + 备份，可回滚。
+        当前项目未接入 Studio，这里的修改不会生效。
+        建议运行迁移接管向导导入现有配置，或仅接入后手动配置。
       </div>
       <div style="margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
         <NButton size="small" type="primary" @click="showMigrateModal = true">
@@ -275,23 +274,21 @@ function diffValue(v: unknown): string {
         </NButton>
         <NButton size="small" :loading="managedBusy" @click="openManagedFlow">仅接入，不吸收配置</NButton>
         <NButton size="small" quaternary @click="dismissPromptCard">不再提示</NButton>
-        <span style="font-size: 12px; color: var(--text3)">两者都先展示 diff、自动备份，可随时回滚</span>
       </div>
     </NAlert>
 
     <NAlert v-if="studio.project && studio.project.shadowedKeys.length > 0" type="warning" title="配置被 config.mts 遮蔽" style="margin-bottom: 16px">
       <div style="font-size: 13px; line-height: 1.7">
-        {{ studio.project.configRelPath }} 中仍存在字面量配置（{{ studio.project.shadowedKeys.join('、') }}），
-        会整体覆盖 Studio 的可视化配置——在 Studio 里改了不会生效。
+        {{ studio.project.configRelPath }} 中仍有字面量配置（{{ studio.project.shadowedKeys.join('、') }}），
+        会覆盖 Studio 配置，修改不会生效。
       </div>
       <div style="margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
         <NButton size="small" type="primary" :loading="shadowBusy" @click="openShadowFlow">
           把这些字段交给 Studio 管理
         </NButton>
         <NButton v-if="studio.project?.configRelPath" size="small" quaternary @click="showMigrateModal = true">
-          改用迁移接管向导一次吸收全部
+          改用迁移接管向导
         </NButton>
-        <span style="font-size: 12px; color: var(--text3)">两者都先展示 diff、自动备份，可随时回滚</span>
       </div>
     </NAlert>
 
@@ -299,17 +296,15 @@ function diffValue(v: unknown): string {
       <template v-if="shadowPreview">
         <NAlert type="info" style="margin-bottom: 12px">
           将从 <b>{{ shadowPreview.configRelPath }}</b> 中移除字面量字段
-          <b>{{ shadowPreview.keys.join('、') }}</b>，它们的当前生效值会并入
-          <b>studio.config.json</b>（一律以站点当前生效值写入，接管前后站点表现不变）。
-          移除后 Studio 的可视化配置即可真正生效；写入前自动备份，可在「备份回滚」恢复。
+          <b>{{ shadowPreview.keys.join('、') }}</b>，并把当前生效值写入 <b>studio.config.json</b>。
+          接管前后站点表现不变；写入前自动备份。
         </NAlert>
         <NAlert v-if="shadowPreview.manual.length > 0" type="warning" style="margin-bottom: 12px">
-          以下字段的值包含函数等无法序列化的内容，会保留在 {{ shadowPreview.configRelPath }}，需手动处理：
+          以下字段无法序列化，会保留在原文件，需手动处理：
           {{ shadowPreview.manual.join('、') }}
         </NAlert>
         <NAlert v-if="shadowPreview.valueChanges.length > 0" type="warning" style="margin-bottom: 12px">
-          以下字段 Studio 侧存有不同值。该值一直被 {{ shadowPreview.configRelPath }} 遮蔽、从未生效，
-          接管后会被站点当前生效值覆盖：
+          以下字段在 Studio 侧存有从未生效的不同值，接管后会被站点当前生效值覆盖：
           <div v-for="c in shadowPreview.valueChanges" :key="c.key" style="margin-top: 4px">
             <b>{{ c.key }}</b>：Studio 侧「{{ diffValue(c.studio) }}」（未生效）→ 写入「{{ diffValue(c.live) }}」
           </div>
@@ -328,12 +323,6 @@ function diffValue(v: unknown): string {
             <span class="shadow-diff-val">{{ diffValue(d.after) }}</span>
           </div>
         </div>
-
-        <NCollapse style="margin-top: 12px">
-          <NCollapseItem title="查看改写后的配置文件" name="file">
-            <NCode :code="shadowPreview.after" language="ts" word-wrap show-line-numbers />
-          </NCollapseItem>
-        </NCollapse>
       </template>
 
       <template #footer>
@@ -378,7 +367,7 @@ function diffValue(v: unknown): string {
     <div class="grid g2 mt16">
       <!-- 项目信息 -->
       <div class="card" style="margin-bottom: 0">
-        <div class="card-title">项目信息 <span class="card-sub">来自 config.mts 与 package.json</span></div>
+        <div class="card-title">项目信息</div>
         <table class="kv" v-if="studio.project">
           <tbody>
             <tr><td>项目路径</td><td class="mono">{{ studio.project.root }}</td></tr>
@@ -400,9 +389,9 @@ function diffValue(v: unknown): string {
           </tbody>
         </table>
         <div class="status-line">
-          <span v-if="studio.managed" class="tag green">托管模式 · 零文件修改（删除 config/index.* 即脱离）</span>
-          <span v-else-if="studio.injected" class="tag blue">注入模式 · config.mts 已含合并入口</span>
-          <span v-else class="tag orange">未接入 —— 保存配置时将引导完成一次性接入</span>
+          <span v-if="studio.managed" class="tag green">托管模式 · 零文件修改</span>
+          <span v-else-if="studio.injected" class="tag blue">注入模式</span>
+          <span v-else class="tag orange">未接入</span>
           <template v-if="studio.managed">
             <NButton size="tiny" quaternary @click="exitManaged">退出托管</NButton>
           </template>
@@ -471,19 +460,15 @@ function diffValue(v: unknown): string {
       :bordered="false"
       @update:show="(v: boolean) => (showManagedModal = v)"
     >
-      <NAlert type="info" style="margin-bottom: 12px" title="将生成一个包装配置文件（仅此一个，不修改你的任何文件）">
+      <NAlert type="info" style="margin-bottom: 12px" title="将生成一个包装配置文件（不修改你的文件）">
         <div style="font-size: 13px; line-height: 1.7">
-          Studio 将在 <b class="mono">{{ managedPreview?.targetPath }}</b> 生成如下内容：利用 VitePress 优先解析
-          config/index.* 的规则合并 studio.config.json 与你的配置（你的字面量键优先）。此操作仅一次，
-          之后所有可视化配置只写入 studio.config.json；删除该文件即可完全脱离工具。
+          Studio 将在 <b class="mono">{{ managedPreview?.targetPath }}</b> 生成包装配置，合并 studio.config.json
+          与你的配置（你的字面量键优先）。之后所有修改只写入 studio.config.json；删除该文件即可脱离。
         </div>
       </NAlert>
       <NAlert v-if="managedPreview?.revertContent" type="warning" style="margin-bottom: 12px" title="同时还原 config.mts">
-        检测到 config.mts 中的 Studio 注入，切换后将移除注入的两行（写入前自动备份，可回滚）。
+        检测到 config.mts 中的 Studio 注入，切换后将移除注入的两行（写入前自动备份）。
       </NAlert>
-      <div style="max-height: 300px; overflow: auto; margin-bottom: 12px">
-        <NCode :code="managedPreview?.wrapperContent ?? ''" language="ts" style="font-size: 12px" />
-      </div>
       <div class="modal-actions">
         <NButton @click="showManagedModal = false">取消</NButton>
         <NButton type="primary" :loading="managedBusy" @click="confirmManagedEnable">确认启用托管</NButton>
@@ -501,8 +486,9 @@ function diffValue(v: unknown): string {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  margin-top: 28px;
-  padding-top: 14px;
+  /* 概览页是纵向 flex 容器（app-main--overview），auto 边距把版权条推到内容区底部 */
+  margin-top: auto;
+  padding-top: 28px;
   font-size: 12px;
   color: var(--text3);
 }

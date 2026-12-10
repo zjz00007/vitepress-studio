@@ -36,20 +36,21 @@ async function startBuild(): Promise<void> {
   }
 }
 
+/** 下载结果：zipPath 是服务端副本路径（FTP 工具上传用） */
+const zipResult = ref<{ name: string; bytes: number; zipPath: string } | null>(null)
+
 async function zip(): Promise<void> {
   zipping.value = true
   try {
     const res = await api.buildZip()
-    zipPath.value = res.zipPath
-    message.success(`已打包: ${res.zipPath}`)
+    zipResult.value = res
+    message.success(`已下载 ${res.name}（${fmtBytes(res.bytes)}）`)
   } catch (e) {
     message.error((e as Error).message)
   } finally {
     zipping.value = false
   }
 }
-
-const zipPath = ref('')
 
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`
@@ -123,9 +124,9 @@ onUnmounted(() => {
         <div class="progress">
           <i :style="{ width: running ? '60%' : ok ? '100%' : failed ? '100%' : '0%', background: failed ? 'var(--error)' : undefined }" />
         </div>
-        <div class="hint">退出码 {{ status?.exitCode ?? '—' }} · 成败仅看退出码，不解析输出</div>
+        <div class="hint">退出码 {{ status?.exitCode ?? '—' }}</div>
         <div v-if="failed" class="hint" style="color: var(--error)">
-          构建失败：常见原因有 Markdown 链接失效、Frontmatter 语法错误、主题配置问题，请查看下方日志。
+          构建失败：请查看下方日志，常见原因是失效链接、Frontmatter 语法或主题配置错误。
         </div>
         <div class="row mt16 row-wrap">
           <NButton size="small" type="primary" :loading="building" :disabled="running" @click="startBuild">
@@ -134,7 +135,9 @@ onUnmounted(() => {
           <NButton size="small" :disabled="running || !ok" :loading="zipping" @click="zip">下载 zip</NButton>
           <NButton size="small" @click="navigate('deploy')">配置部署</NButton>
         </div>
-        <div v-if="zipPath" class="hint" style="color: var(--success); word-break: break-all">已打包：{{ zipPath }}</div>
+        <div v-if="zipResult" class="hint" style="color: var(--success); word-break: break-all">
+          已下载 {{ zipResult.name }}（{{ fmtBytes(zipResult.bytes) }}），服务端副本：{{ zipResult.zipPath }}
+        </div>
       </div>
 
       <div class="card" style="margin-bottom: 0">
@@ -156,7 +159,7 @@ onUnmounted(() => {
 
     <!-- 构建日志 -->
     <div class="card mt16">
-      <div class="card-title">构建日志 <span class="card-sub">stdout + stderr 合并捕获</span></div>
+      <div class="card-title">构建日志</div>
       <pre class="logbox">{{ status?.logs.join('\n') || '（暂无日志，点击「开始构建」后此处实时输出）' }}</pre>
     </div>
   </div>

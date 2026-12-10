@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import {
   NAlert,
   NButton,
-  NCode,
   NCollapse,
   NCollapseItem,
   NModal,
@@ -19,11 +18,11 @@ const props = defineProps<{
   diff: DiffEntry[]
   files: string[]
   conflict: boolean
+  /** 已启用但当前不会生效的功能 / 主题文件 skipped 原因 */
+  warnings?: string[]
   /** 本次保存附带的接入方式 */
   attachMode: AttachChoice
-  injectContent: string | null
   injectReason: string | null
-  managedContent: string | null
   managedTarget: string | null
   /** 切换/接入托管时是否同时还原 config.mts 的既有注入 */
   managedRevert: boolean
@@ -69,7 +68,7 @@ function onConfirm(attach: AttachChoice): void {
   if (props.conflict) {
     dialog.warning({
       title: '配置已被外部修改',
-      content: '磁盘上的 studio.config.json 与你加载时的版本不一致。继续保存会覆盖外部改动（可回滚），或放弃本次保存并重新加载。',
+      content: '磁盘上的 studio.config.json 与加载时不一致。继续保存会覆盖外部改动（可回滚），或放弃本次保存并重新加载。',
       positiveText: '仍然保存（覆盖外部改动）',
       negativeText: '放弃本次保存',
       onPositiveClick: () => emit('force-overwrite')
@@ -97,6 +96,15 @@ function onConfirm(attach: AttachChoice): void {
       <div v-for="f in files" :key="f" style="font-size: 12px; opacity: 0.8">{{ f }}</div>
     </NAlert>
 
+    <NAlert
+      v-if="warnings && warnings.length"
+      type="warning"
+      style="margin-bottom: 12px"
+      title="以下功能已启用，但当前不会生效"
+    >
+      <div v-for="(w, i) in warnings" :key="i" style="font-size: 12px; line-height: 1.7">{{ w }}</div>
+    </NAlert>
+
     <div style="max-height: 320px; overflow: auto; margin-bottom: 12px">
       <div
         v-for="(d, i) in diff.slice(0, 40)"
@@ -118,16 +126,14 @@ function onConfirm(attach: AttachChoice): void {
 
     <NCollapse :default-expanded-names="activeNames" style="margin-bottom: 12px">
       <!-- 托管接入（推荐）：生成包装配置，不修改任何用户文件 -->
-      <NCollapseItem v-if="attachMode === 'managed'" name="attach" title="首次接入：生成托管包装配置（零文件修改，推荐）">
+      <NCollapseItem v-if="attachMode === 'managed'" name="attach" title="首次接入：生成托管包装配置（推荐）">
         <NAlert type="info" style="margin-bottom: 8px">
-          本次保存将在 <b class="mono">{{ managedTarget }}</b> 生成包装配置：利用 VitePress 优先解析
-          config/index.* 的规则合并 studio.config.json 与你的配置（你的字面量键优先）。
-          此操作仅一次，之后所有变更只写入 studio.config.json，不修改你的任何文件；删除该文件即可完全脱离工具。
+          本次保存将在 <b class="mono">{{ managedTarget }}</b> 生成包装配置，合并 studio.config.json
+          与你的配置（你的字面量键优先）。之后只写入 studio.config.json，不修改你的文件；删除包装即可脱离。
         </NAlert>
         <NAlert v-if="managedRevert" type="warning" style="margin-bottom: 8px" title="同时还原 config.mts">
-          检测到 config.mts 中的 Studio 注入，本次将一并移除注入的两行（写入前自动备份，可回滚）。
+          检测到 config.mts 中的 Studio 注入，本次将一并移除（写入前自动备份）。
         </NAlert>
-        <NCode v-if="managedContent" :code="managedContent" language="ts" style="font-size: 12px" />
         <div class="row" style="gap: 8px; margin-top: 12px">
           <NButton type="primary" @click="onConfirm('managed')">保存并启用托管</NButton>
           <NButton @click="onConfirm('none')">仅保存 studio.config.json</NButton>
@@ -135,12 +141,10 @@ function onConfirm(attach: AttachChoice): void {
       </NCollapseItem>
 
       <!-- 注入接入（托管不可行时的降级路径） -->
-      <NCollapseItem v-else-if="attachMode === 'inject'" name="attach" title="首次接入：同时修改 config.mts 注入合并入口">
+      <NCollapseItem v-else-if="attachMode === 'inject'" name="attach" title="首次接入：在 config.mts 注入合并入口">
         <NAlert type="info" style="margin-bottom: 8px">
-          本次保存将一次性修改 <b>config.mts</b>（添加 import 与 ...studioConfig 展开合并），之后所有变更只写入
-          studio.config.json，不再触碰 config.mts。下方为注入后的完整文件内容。
+          本次保存会修改 <b>config.mts</b>，加入 Studio 配置的合并入口。之后只写入 studio.config.json。
         </NAlert>
-        <NCode v-if="injectContent" :code="injectContent" language="ts" style="font-size: 12px" />
         <div class="row" style="gap: 8px; margin-top: 12px">
           <NButton type="primary" :loading="busy" :disabled="busy" @click="onConfirm('inject')">
             保存并注入 config.mts

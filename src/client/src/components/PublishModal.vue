@@ -14,11 +14,16 @@ const emit = defineEmits<{
   (e: 'confirm'): void
 }>()
 
-/** 本次发布是否有任何实际变更 */
+/** 本次发布是否有任何实际变更（栏目页目标页 / 父栏目聚合页 / 侧边栏） */
 const hasChange = computed(() => {
   if (!props.preview) return false
-  return props.preview.indexCreate || props.preview.sidebar.addedCount > 0
+  return (props.preview.indexWrites?.length ?? 0) > 0 || props.preview.sidebar.addedCount > 0
 })
+
+/** 有内容但没标记、会被安全跳过的父栏目页 */
+const markerSkips = computed(() =>
+  (props.preview?.skipped ?? []).filter((s) => s.reason === 'no-marker' && s.kind === 'ancestor')
+)
 </script>
 
 <template>
@@ -32,20 +37,49 @@ const hasChange = computed(() => {
   >
     <template v-if="preview">
       <NAlert type="info" style="margin-bottom: 12px">
-        确认后将写入以下变更，使新文章出现在栏目页列表与侧边栏中：
+        确认后将更新栏目页列表与侧边栏（只增不删，手写内容不会被覆盖）：
       </NAlert>
 
-      <!-- 栏目页文章列表 -->
+      <NAlert v-if="preview.autoList === false" type="warning" style="margin-bottom: 12px">
+        本栏目已关闭「自动生成栏目页列表」，本次不会修改本栏目 index.md（父栏目聚合页仍按自己的开关更新），
+        并照常同步侧边栏。如需恢复自动列表，可在「栏目管理」中打开该栏目的开关。
+      </NAlert>
+      <NAlert v-else-if="preview.requiresMarker" type="warning" style="margin-bottom: 12px">
+        该栏目页已有内容但没有 Studio 列表标记，发布会在文末追加一个列表区块。
+        如果你在手动维护栏目页，请先在「栏目管理」关闭该栏目的自动列表，避免重复。
+      </NAlert>
+      <NAlert v-if="markerSkips.length" type="warning" style="margin-bottom: 12px">
+        以下父栏目页没有完整的 Studio 列表标记，本次不会自动更新：
+        <code>{{ markerSkips.map((s) => s.relPath).join('、') }}</code>
+      </NAlert>
+
+      <!-- 栏目页文章列表（目标栏目页 + 父栏目聚合页） -->
       <div class="sec">
         <div class="sec-head">
-          <NTag size="tiny" :type="preview.indexCreate ? 'success' : 'info'" :bordered="false">
-            {{ preview.indexCreate ? '新建文件' : '更新文件' }}
+          <NTag size="tiny" :type="preview.indexWrites.length > 0 ? 'info' : 'default'" :bordered="false">
+            {{ preview.indexWrites.length > 0 ? `写入 ${preview.indexWrites.length} 个文件` : '无变化' }}
           </NTag>
-          <code class="sec-path">{{ preview.indexRel }}</code>
+          <code class="sec-path">index.md</code>
         </div>
         <div class="sec-body">
-          <div class="sec-desc">
-            {{ preview.indexCreate ? '该目录还没有栏目页，将创建一个包含文章列表的栏目页。' : '更新栏目页的文章列表区块（标记注释之间的内容），区块外的内容不会改动。' }}
+          <div v-if="preview.indexWrites.length === 0" class="sec-desc">
+            本次不需要修改栏目页。
+          </div>
+          <div
+            v-for="w in preview.indexWrites"
+            :key="w.relPath"
+            class="write-row"
+          >
+            <NTag size="tiny" :bordered="false" :type="w.kind === 'ancestor' ? 'warning' : 'default'">
+              {{ w.kind === 'ancestor' ? '父栏目聚合页' : '本栏目页' }}
+            </NTag>
+            <code class="write-path">{{ w.relPath }}</code>
+            <NTag size="tiny" :type="w.created ? 'success' : 'info'" :bordered="false">
+              {{ w.created ? '新建' : '更新' }}
+            </NTag>
+          </div>
+          <div v-if="preview.indexWrites.length > 0" class="sec-desc" style="margin-top: 8px">
+            更新文章列表区块（标记注释之间的内容），区块外的内容不会改动。
           </div>
           <div class="article-list">
             <div v-for="a in preview.articles" :key="a.url" class="article-row">
@@ -117,6 +151,17 @@ const hasChange = computed(() => {
   color: var(--text3);
   line-height: 1.6;
   margin-bottom: 8px;
+}
+.write-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.write-path {
+  font-size: 12px;
+  color: var(--text2);
 }
 .article-list {
   max-height: 200px;

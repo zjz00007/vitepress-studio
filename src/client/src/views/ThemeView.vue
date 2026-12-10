@@ -1,56 +1,86 @@
 <script setup lang="ts">
 /**
- * 主题管理：内置预设皮肤（官方默认主题之上的定制层）。
- * 5 个 Tab：
+ * 主题管理：内置预设皮肤（官方默认主题之上的外观定制层）。
+ * 2 个 Tab：
  * - 主题外观：预设 + 品牌配色 + 实时预览（颜色集中在一处设置）
  * - 首页配置：VitePress 官方首页（hero / features，写 index.md，自带保存）
- * - 首页区块：Studio 扩展的 CTA 横幅 / 卡片组 / 图片墙（写 theme.homeBlocks）
- * - 页脚：Logo / 版权 / 备案信息（写 theme.footer）
- * - 广告位：官方 Carbon Ads（写 themeConfig.carbonAds）+ 自定义广告卡（写 theme.ads）
+ *
+ * 非 VitePress 原生的布局内容（首页区块 / 价格方案 / 富页脚 / 自定义广告位）与构建增强
+ * （llms / seo / sitemap）已移到「功能扩展」页；官方 Carbon Ads 属于原生
+ * themeConfig，在「站点配置 → 官方广告」。
  *
  * 两级能力门控（见 ARCHITECTURE 4.8）：
- * - themeState=custom（项目已有自定义主题）→ 区块/页脚禁用，配色仅托管态可用（head 注入）；
+ * - themeState=custom（项目已有自定义主题）→ 配色仅托管态或融合态可用；
  * - themeState=free/studio → 全部可用（Studio 生成主题文件，退出托管不删）。
- * 除「首页配置」（index.md）外，其余改动都写 studio.config.theme，走 ConfigSaveBar 的 diff 保存流。
+ * 除「首页配置」（index.md）外，改动写 studio.config.theme，走 ConfigSaveBar 的 diff 保存流。
  */
 import { computed, ref } from 'vue'
-import { NButton, NColorPicker, NInput, NSwitch, NTag, createDiscreteApi } from 'naive-ui'
+import { NButton, NColorPicker, NTag, createDiscreteApi } from 'naive-ui'
 import HomeConfigView from './HomeConfigView.vue'
-import HomeBlocksEditor from '../components/HomeBlocksEditor.vue'
-import ImageManagerModal from '../components/ImageManagerModal.vue'
 import ConfigSaveBar from '../components/ConfigSaveBar.vue'
 import { ensureTheme, markDirty, refreshProject, useStudio } from '../store'
 import { api } from '../api'
-import { THEME_PRESETS, effectiveBrand } from '../../../shared/themePresets'
+import { OFFICIAL_BRAND, THEME_PRESETS, resolvedBrand } from '../../../shared/themePresets'
 import { deriveBrandScale, normalizeHex } from '../../../shared/colorScale'
-import type { StudioAdsConfig, ThemePresetId } from '../../../shared/types'
+import type { ThemePresetId } from '../../../shared/types'
 
 const { message, dialog } = createDiscreteApi(['message', 'dialog'])
 const studio = useStudio()
 
-type Tab = 'appearance' | 'home' | 'blocks' | 'footer' | 'ads'
+type Tab = 'appearance' | 'home'
 const activeTab = ref<Tab>('appearance')
 const previewModes = ['light', 'dark'] as const
-const POLICE_ICON = 'https://www.sssi.cn/images/beian.png'
 
+const theme = computed(() => studio.config.theme ?? {})
 const themeState = computed(() => studio.project?.themeState ?? 'free')
 const isCustom = computed(() => themeState.value === 'custom')
-const canAdvanced = computed(() => !isCustom.value)
+/** 融合模式可用：存在可被更高优先级入口遮蔽的用户主题入口 */
+const composeAvailable = computed(() => studio.project?.themeComposeAvailable === true)
+/** 融合模式已启用（配置项；保存后由服务端生成扩展入口） */
+const composeEnabled = computed(() => isCustom.value && theme.value.compose === true)
+/** 高级能力：无自定义主题，或已启用融合模式（保留用户组件/样式，只换 Layout） */
+const canAdvanced = computed(() => !isCustom.value || (composeEnabled.value && composeAvailable.value))
 const managedOk = computed(() => studio.attachMode === 'managed')
-/** custom 态配色依赖托管 runtime 的 head 注入；free/studio 态走生成文件，任何模式都可用 */
+/** custom 态配色依赖托管 head 注入；free/studio/融合态走生成文件，任何模式都可用 */
 const canPalette = computed(() => canAdvanced.value || managedOk.value)
-const theme = computed(() => studio.config.theme ?? {})
 
 const STATE_META: Record<string, { label: string; type: 'success' | 'warning' | 'info'; desc: string }> = {
-  free: { label: '可生成主题文件', type: 'success', desc: '项目没有自定义主题，Studio 将按需生成主题文件（保存后写入 .vitepress/theme/，退出托管不删除）' },
-  studio: { label: 'Studio 主题已生效', type: 'success', desc: '主题文件由 Studio 生成并登记，改主题配置后自动同步' },
-  custom: { label: '检测到自定义主题', type: 'warning', desc: '项目已有自己的 .vitepress/theme/ 文件，富页脚与首页区块不可用；托管模式下仅主题配色经 head 注入生效' }
+  free: { label: '可生成主题文件', type: 'success', desc: 'Studio 将按需生成主题文件（退出托管不删除）' },
+  studio: { label: 'Studio 主题已生效', type: 'success', desc: '主题由 Studio 生成，修改后自动同步' },
+  custom: { label: '检测到自定义主题', type: 'warning', desc: '已有自定义主题，默认仅配色可用；启用融合模式可使用「功能扩展」中的首页区块、价格方案、页脚与广告位' }
+}
+
+// ---------- 融合模式（custom 态：保留用户主题能力，仅替换 Layout） ----------
+function setCompose(on: boolean): void {
+  const t = ensureTheme()
+  t.compose = on
+  markDirty()
+}
+
+function toggleCompose(): void {
+  if (composeEnabled.value) {
+    setCompose(false)
+    message.info('融合模式已关闭，点底部「保存」恢复原主题布局')
+    return
+  }
+  dialog.warning({
+    title: '启用融合模式？',
+    content:
+      'Studio 会生成优先级更高的主题入口，并 extends 你的现有主题：enhanceApp / setup / 自定义 CSS / 全局组件都会保留。' +
+      '但会用 Studio 布局替换自定义 Layout，Layout 中额外渲染的内容（如自定义页脚）将不再出现，请改用「功能扩展」中的富页脚。' +
+      '保存后生效，可随时关闭恢复原样。',
+    positiveText: '启用融合模式',
+    negativeText: '取消',
+    onPositiveClick: () => {
+      setCompose(true)
+      message.success('融合模式已启用，点底部「保存」生效')
+    }
+  })
 }
 
 // ---------- 配色：预设 + 自定义 ----------
-const OFFICIAL_BRAND = { light: '#3c8772', dark: '#41b883' }
 /** 当前生效色：手动 brand > 预设 brand > 官方默认绿（仅用于预览展示） */
-const activeBrand = computed(() => effectiveBrand(theme.value) ?? OFFICIAL_BRAND)
+const activeBrand = computed(() => resolvedBrand(theme.value))
 const activePresetId = computed<ThemePresetId>(() => theme.value.preset ?? 'default')
 
 function applyPreset(id: ThemePresetId): void {
@@ -106,138 +136,6 @@ function previewStyle(mode: 'light' | 'dark'): Record<string, string> {
   }
 }
 
-// ---------- 页脚 ----------
-function footerLogoSrc(): string {
-  const logo = theme.value.footer?.logo
-  if (!logo) return ''
-  if (typeof logo === 'string') return logo
-  return logo.src || (logo as { light?: string }).light || ''
-}
-function footerLogoThumb(): string | null {
-  const src = footerLogoSrc()
-  if (!src) return null
-  if (/^(https?:|data:)/.test(src)) return src
-  if (!src.startsWith('/') || src.startsWith('//')) return null
-  return api.imageUrl('public' + src)
-}
-function onFooterLogoPicked(url: string): void {
-  const t = ensureTheme()
-  if (!t.footer) t.footer = {}
-  t.footer.logo = url
-  markDirty()
-}
-function clearFooterLogo(): void {
-  const t = ensureTheme()
-  if (t.footer) delete t.footer.logo
-  markDirty()
-}
-function ensureFooter() {
-  const t = ensureTheme()
-  if (!t.footer) t.footer = {}
-  return t.footer
-}
-function onFooterToggle(on: boolean): void {
-  ensureFooter().enabled = on
-  markDirty()
-}
-function setFooterField(key: 'copyright' | 'icp' | 'policeCode', v: string): void {
-  ensureFooter()[key] = v
-  markDirty()
-}
-function addFooterLink(): void {
-  const f = ensureFooter()
-  if (!Array.isArray(f.links)) f.links = []
-  f.links.push({ text: '', link: '' })
-  markDirty()
-}
-function removeFooterLink(i: number): void {
-  ensureFooter().links?.splice(i, 1)
-  markDirty()
-}
-function setFooterLink(i: number, key: 'text' | 'link', v: string): void {
-  const l = ensureFooter().links?.[i]
-  if (l) (l as Record<string, string>)[key] = v
-  markDirty()
-}
-
-// ---------- 广告位（官方 Carbon Ads + 自定义卡片，始终并存） ----------
-const ads = computed(() => theme.value.ads ?? {})
-const adItems = computed(() => Array.isArray(ads.value.items) ? ads.value.items : [])
-const canAds = computed(() => !isCustom.value)
-const footerLogoShow = ref(false)
-const adImageShow = ref(false)
-const adImageIndex = ref(-1)
-
-function ensureAds(): StudioAdsConfig {
-  const t = ensureTheme()
-  if (!t.ads) t.ads = {}
-  return t.ads
-}
-function onAdsToggle(on: boolean): void {
-  ensureAds().enabled = on
-  markDirty()
-}
-function addAd(): void {
-  const a = ensureAds()
-  if (!Array.isArray(a.items)) a.items = []
-  a.items.push({ image: '', link: '' })
-  markDirty()
-}
-function removeAd(i: number): void {
-  dialog.warning({
-    title: '删除这条广告？',
-    content: '删除后还需点底部「保存」才会写入站点配置。',
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () => {
-      ensureAds().items?.splice(i, 1)
-      markDirty()
-    }
-  })
-}
-function setAdLink(i: number, v: string): void {
-  const item = adItems.value[i]
-  if (item) item.link = v
-  markDirty()
-}
-function adImageSrc(src?: string): string | null {
-  if (!src) return null
-  if (/^(https?:|data:)/.test(src)) return src
-  if (!src.startsWith('/') || src.startsWith('//')) return null
-  return api.imageUrl('public' + src)
-}
-function pickAdImage(i: number): void {
-  adImageIndex.value = i
-  adImageShow.value = true
-}
-function onAdImagePicked(url: string): void {
-  const item = adItems.value[adImageIndex.value]
-  if (item) {
-    item.image = url
-    markDirty()
-  }
-  adImageIndex.value = -1
-}
-function clearAdImage(i: number): void {
-  const item = adItems.value[i]
-  if (item) {
-    delete item.image
-    markDirty()
-  }
-}
-function carbonValue(key: 'code' | 'placement'): string {
-  return String(studio.config.themeConfig?.carbonAds?.[key] ?? '')
-}
-function setCarbon(key: 'code' | 'placement', v: string): void {
-  if (!studio.config.themeConfig) studio.config.themeConfig = {}
-  const tc = studio.config.themeConfig
-  const next = { code: carbonValue('code'), placement: carbonValue('placement'), [key]: v }
-  // 两个值都清空时不写空对象：VitePress 的 v-if=theme.carbonAds 会误判为已配置
-  if (!next.code && !next.placement) delete tc.carbonAds
-  else tc.carbonAds = next
-  markDirty()
-}
-
 // ---------- 孤儿清理 ----------
 function cleanup(): void {
   dialog.warning({
@@ -264,9 +162,6 @@ function cleanup(): void {
     <div class="page-tabs">
       <button type="button" class="tab" :class="{ active: activeTab === 'appearance' }" @click="activeTab = 'appearance'">主题外观</button>
       <button type="button" class="tab" :class="{ active: activeTab === 'home' }" @click="activeTab = 'home'">首页配置</button>
-      <button type="button" class="tab" :class="{ active: activeTab === 'blocks' }" @click="activeTab = 'blocks'">首页区块</button>
-      <button type="button" class="tab" :class="{ active: activeTab === 'footer' }" @click="activeTab = 'footer'">页脚</button>
-      <button type="button" class="tab" :class="{ active: activeTab === 'ads' }" @click="activeTab = 'ads'">广告位</button>
     </div>
 
     <!-- ============ 主题外观：预设 + 配色 + 实时预览 ============ -->
@@ -277,14 +172,39 @@ function cleanup(): void {
           <span class="status-desc">{{ STATE_META[themeState].desc }}</span>
         </div>
         <div class="hint mt8">
-          文档页组件：逐页 <code>&lt;script setup&gt;</code> import 即可（任何主题下都可用）；需全局注册时在
-          <code>.vitepress/theme-user.ts</code> 导出 <code>enhanceApp</code> 执行 <code>app.component()</code>
-          （首次保存主题时自动播种模板，文件归你所有、Studio 不会覆盖）。
+          全局组件可在 <code>.vitepress/theme-user.ts</code> 中注册。
         </div>
         <details v-if="(studio.project?.studioThemeFiles ?? []).length" class="status-files">
           <summary>Studio 已生成的主题文件（{{ studio.project?.studioThemeFiles?.length }}）</summary>
           <code v-for="f in studio.project?.studioThemeFiles" :key="f">{{ f }}</code>
         </details>
+        <div v-if="isCustom" class="compose-panel">
+          <div class="compose-head">
+            <div class="compose-text">
+              <div class="compose-title">
+                融合模式
+                <NTag v-if="composeEnabled" size="tiny" type="success">已启用</NTag>
+              </div>
+              <div class="hint">
+                保留现有 enhanceApp / setup / 自定义 CSS / 全局组件，仅替换布局，以启用首页区块、价格方案、页脚与广告位。
+              </div>
+            </div>
+            <NButton
+              size="small"
+              :type="composeEnabled ? 'default' : 'primary'"
+              :disabled="!composeAvailable && !composeEnabled"
+              @click="toggleCompose"
+            >
+              {{ composeEnabled ? '关闭融合模式' : '启用融合模式' }}
+            </NButton>
+          </div>
+          <div v-if="!composeAvailable" class="hint compose-warn">
+            当前主题入口占用了最高优先级扩展名，无法生成融合入口。请先将入口改为 index.ts / index.mts。
+          </div>
+          <div v-else-if="composeEnabled" class="hint">
+            保存后生效：组件与样式仍来自你的主题，Studio 负责布局。
+          </div>
+        </div>
         <div v-if="isCustom" class="row mt8">
           <NButton size="small" @click="cleanup">清理遗留主题文件</NButton>
         </div>
@@ -305,13 +225,13 @@ function cleanup(): void {
             @click="applyPreset(p.id)"
           >
             <div class="preset-visual">
-              <span class="preset-stripe" :style="{ background: p.brand ? p.brand.light : '#3c8772' }" />
-              <span class="preset-stripe" :style="{ background: p.brand ? p.brand.dark : '#41b883' }" />
+              <span class="preset-stripe" :style="{ background: p.brand ? p.brand.light : OFFICIAL_BRAND.light }" />
+              <span class="preset-stripe" :style="{ background: p.brand ? p.brand.dark : OFFICIAL_BRAND.dark }" />
               <span class="preset-mock">
                 <i class="mock-nav" />
                 <i class="mock-title" />
                 <i class="mock-text" />
-                <i class="mock-btn" :style="{ background: p.brand ? p.brand.light : '#3c8772' }" />
+                <i class="mock-btn" :style="{ background: p.brand ? p.brand.light : OFFICIAL_BRAND.light }" />
               </span>
             </div>
             <div class="preset-meta">
@@ -330,7 +250,7 @@ function cleanup(): void {
             <span class="card-sub">自动派生 VitePress 全套 brand 色阶</span>
           </div>
           <div v-if="!canPalette" class="notice">
-            项目已有自定义主题，配色需经托管模式的包装配置注入生效——请先在「项目概览 → 接入方式」启用托管。
+            项目已有自定义主题，配色需托管模式或融合模式才能生效。
           </div>
           <div class="color-fields">
             <div class="color-field">
@@ -346,7 +266,7 @@ function cleanup(): void {
           </div>
           <div class="scale-preview">
             <div v-for="mode in previewModes" :key="mode" class="scale-row">
-              <span class="scale-mode">{{ mode === 'light' ? '浅色' : '深色' }}</span>
+              <span class="scale-mode">{{ mode === 'light' ? '浅色模式' : '深色模式' }}</span>
               <span
                 v-for="(v, k) in scalePreview[mode]"
                 :key="k"
@@ -360,7 +280,7 @@ function cleanup(): void {
           </div>
           <div class="row">
             <NButton size="small" :disabled="!canPalette" @click="followPreset">跟随预设</NButton>
-            <span class="hint">清除手动色，回到所选预设的配色；选「官方默认」并跟随预设 = 完全不改色</span>
+            <span class="hint">清除手动色，回到所选预设；官方默认 + 跟随预设 = 不改色</span>
           </div>
         </div>
 
@@ -394,180 +314,15 @@ function cleanup(): void {
 
     <!-- ============ 首页配置：仅官方 hero / features ============ -->
     <div v-show="activeTab === 'home'">
-      <div class="tab-hint">这里只配置 VitePress 官方首页的主视觉与特性卡片；CTA 横幅 / 卡片组 / 图片墙在「首页区块」Tab。</div>
       <HomeConfigView />
-    </div>
-
-    <!-- ============ 首页区块：Studio 扩展的三类区块 ============ -->
-    <div v-show="activeTab === 'blocks'">
-      <div class="tab-hint">区块按类型分组展示：CTA 横幅 → 卡片组 → 图片墙；同类区块可拖拽调整顺序。</div>
-      <div v-if="!canAdvanced" class="card">
-        <div class="card-title">首页区块</div>
-        <div class="hint">项目已有自定义主题，Studio 无法注入首页区块组件。如需区块能力，请移除或改名 .vitepress/theme/ 下的自有文件。</div>
-      </div>
-      <HomeBlocksEditor v-else />
-    </div>
-
-    <!-- ============ 页脚 ============ -->
-    <div v-show="activeTab === 'footer'">
-      <div class="card">
-        <div class="card-title">
-          富页脚
-          <span class="card-sub">站点底部通栏：Logo + 版权 + 备案信息（复刻常见企业站页脚）</span>
-        </div>
-        <div v-if="!canAdvanced" class="notice">
-          项目已有自定义主题，Studio 无法注入页脚组件。如需富页脚，请移除或改名 .vitepress/theme/ 下的自有文件。
-        </div>
-        <template v-else>
-          <div class="form-item">
-            <label class="form-label">启用</label>
-            <div class="switch-field">
-              <NSwitch :value="theme.footer?.enabled === true" @update:value="onFooterToggle" />
-              <span class="hint">启用后自动隐藏 VitePress 原生页脚（站点配置里的「页脚」卡片不再显示）</span>
-            </div>
-          </div>
-          <div class="form-item">
-            <label class="form-label">页脚 Logo</label>
-            <div class="logo-wrap">
-              <button type="button" class="logo-tile" :class="{ filled: !!footerLogoThumb() }" title="从图片库选择" @click="footerLogoShow = true">
-                <img v-if="footerLogoThumb()" :src="footerLogoThumb()!" alt="页脚 Logo" />
-                <span v-else>+</span>
-              </button>
-              <NButton v-if="footerLogoSrc()" size="tiny" quaternary type="error" @click="clearFooterLogo">清除</NButton>
-            </div>
-          </div>
-          <div class="form-item">
-            <label class="form-label">版权文字</label>
-            <NInput :value="theme.footer?.copyright" size="small" placeholder="Copyright © {year} 你的公司" @update:value="(v: string) => setFooterField('copyright', v)" />
-          </div>
-          <div class="form-item">
-            <label class="form-label">ICP 备案号</label>
-            <NInput :value="theme.footer?.icp" size="small" placeholder="如 陕ICP备11006583号-1，自动链接备案官网" @update:value="(v: string) => setFooterField('icp', v)" />
-          </div>
-          <div class="form-item">
-            <label class="form-label">公安备案号</label>
-            <div class="field-stack">
-              <NInput :value="theme.footer?.policeCode" size="small" placeholder="如 陕公网安备 61040402000129 号" @update:value="(v: string) => setFooterField('policeCode', v)" />
-            </div>
-          </div>
-          <div v-if="theme.footer?.icp || theme.footer?.policeCode" class="beian-preview">
-            <span class="beian-preview-label">备案信息预览</span>
-            <span v-if="theme.footer?.icp" class="beian-line">{{ theme.footer.icp }}</span>
-            <span v-if="theme.footer?.policeCode" class="beian-line police">
-              <img :src="POLICE_ICON" alt="公安备案" />
-              {{ theme.footer.policeCode }}
-            </span>
-          </div>
-          <div class="form-item footer-links-item">
-            <label class="form-label">页脚链接</label>
-            <div class="links-col">
-              <div v-for="(l, i) in theme.footer?.links ?? []" :key="i" class="link-row">
-                <NInput :value="l.text" size="small" placeholder="文字" @update:value="(v: string) => setFooterLink(i, 'text', v)" />
-                <NInput :value="l.link" size="small" placeholder="链接" @update:value="(v: string) => setFooterLink(i, 'link', v)" />
-                <NButton size="tiny" quaternary type="error" @click="removeFooterLink(i)">×</NButton>
-              </div>
-              <div><NButton size="small" dashed @click="addFooterLink">+ 添加链接</NButton></div>
-            </div>
-          </div>
-        </template>
-      </div>
-    </div>
-
-    <!-- ============ 广告位：官方 Carbon Ads + 自定义卡片（始终并存） ============ -->
-    <div v-show="activeTab === 'ads'">
-      <div class="tab-hint">
-        位置：文档页右侧「本页目录」下方（宽度 ≥1280px 才显示，手机端不显示）。自定义广告卡片在上、VitePress 原生 Carbon Ads 卡片在下，两者始终并存。
-      </div>
-
-      <div class="card">
-        <div class="card-title">
-          官方 Carbon Ads
-          <span class="card-sub">写入 themeConfig.carbonAds，由 VitePress 原生组件加载</span>
-        </div>
-        <div v-if="studio.attachMode === 'none'" class="notice">
-          当前未接入 Studio 配置，保存不会生效；请先在「项目概览 → 接入方式」启用托管或注入。
-        </div>
-        <div class="form-item">
-          <label class="form-label">Code</label>
-          <NInput :value="carbonValue('code')" size="small" placeholder="Carbon 后台的 serve / code" @update:value="(v: string) => setCarbon('code', v)" />
-        </div>
-        <div class="form-item">
-          <label class="form-label">Placement</label>
-          <NInput :value="carbonValue('placement')" size="small" placeholder="Carbon 后台的 placement" @update:value="(v: string) => setCarbon('placement', v)" />
-        </div>
-        <div class="form-item">
-          <label class="form-label">Format</label>
-          <div class="field-stack">
-            <NInput value="classic（当前版本固定）" size="small" disabled />
-          </div>
-        </div>
-        <div class="hint">本机 VitePress 1.6.4 不消费 format；升级到支持该字段的版本后再开放 classic / responsive / cover。</div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">
-          自定义广告位
-          <span class="card-sub">生成态主题渲染在 #aside-ads-before，始终显示在 Carbon 卡片上方</span>
-        </div>
-        <div v-if="!canAds" class="notice">
-          项目已有自定义主题（.vitepress/theme/），Studio 无法注入广告卡片；官方 Carbon 配置仍可保存。
-        </div>
-        <template v-else>
-          <div class="form-item">
-            <label class="form-label">启用</label>
-            <div class="switch-field">
-              <NSwitch :value="ads.enabled === true" @update:value="onAdsToggle" />
-              <span class="hint">关闭后不渲染自定义广告，不影响 Carbon Ads。</span>
-            </div>
-          </div>
-          <div class="ad-items">
-            <div v-for="(item, i) in adItems" :key="i" class="ad-item-card">
-              <div class="ad-item-head">
-                <span class="ad-item-index">广告 {{ i + 1 }}</span>
-                <NButton size="tiny" quaternary type="error" @click="removeAd(i)">删除</NButton>
-              </div>
-              <div class="ad-item-grid">
-                <div class="ad-image-col">
-                  <button type="button" class="logo-tile ad-image-tile" title="从图片库选择" @click="pickAdImage(i)">
-                    <img v-if="item.image" :src="adImageSrc(item.image) ?? undefined" alt="" />
-                    <span v-else>+</span>
-                  </button>
-                  <NButton v-if="item.image" size="tiny" quaternary type="error" @click="clearAdImage(i)">清除图片</NButton>
-                </div>
-                <div class="ad-fields">
-                  <NInput :value="item.link" size="small" placeholder="跳转链接（选填，如 https://…）" @update:value="(v: string) => setAdLink(i, v)" />
-                  <span class="hint">仅需图片与链接：图片本身即广告内容，点击整张卡片跳转。</span>
-                </div>
-              </div>
-            </div>
-            <div v-if="!adItems.length" class="hint">还没有广告，点下面的按钮添加。</div>
-            <div><NButton size="small" dashed @click="addAd">+ 添加广告</NButton></div>
-          </div>
-          <div class="notice compliance">
-            单列展示（不与 Carbon Ads 挤在一行）；外链自动带 <code>rel="sponsored noopener noreferrer"</code>。请勿用于弹窗或诱导点击。
-          </div>
-        </template>
-      </div>
     </div>
 
     <!-- 首页配置用 HomeConfigView 自己的保存栏（写 index.md），此处只给写 studio.config 的 Tab 显示 -->
     <ConfigSaveBar v-if="activeTab !== 'home'" />
-    <ImageManagerModal v-model:show="footerLogoShow" @insert="onFooterLogoPicked" />
-    <ImageManagerModal v-model:show="adImageShow" @insert="onAdImagePicked" />
   </div>
 </template>
 
 <style scoped>
-.tab-hint {
-  font-size: 12px;
-  color: var(--text3);
-  background: var(--primary-soft2);
-  border: 1px solid #dceee3;
-  border-radius: 8px;
-  padding: 9px 12px;
-  margin-bottom: 14px;
-  line-height: 1.6;
-}
 .notice {
   font-size: 12px;
   color: #9a6700;
@@ -585,6 +340,18 @@ function cleanup(): void {
 .status-files { margin-top: 8px; font-size: 12px; color: var(--text3); }
 .status-files summary { cursor: pointer; }
 .status-files code { display: inline-block; background: var(--soft); padding: 2px 6px; border-radius: 4px; margin: 6px 6px 0 0; }
+.compose-panel {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border2);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.compose-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.compose-text { min-width: 0; }
+.compose-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text1); margin-bottom: 4px; }
+.compose-warn { color: var(--warning); margin-top: 8px; }
+.compose-panel .hint { margin: 0; }
 
 /* 预设卡片：整卡可点，模拟小站点外观 */
 .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
@@ -626,9 +393,9 @@ function cleanup(): void {
 .color-field > :deep(.n-color-picker) { flex: 1; min-width: 0; }
 .color-hex { font-size: 12px; color: var(--text3); width: 66px; text-align: right; }
 .scale-preview { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; }
-.scale-row { display: flex; align-items: center; gap: 8px; }
-.scale-mode { font-size: 12px; color: var(--text3); width: 30px; flex-shrink: 0; }
-.scale-chip { width: 62px; height: 28px; border-radius: 6px; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; }
+.scale-row { display: flex; align-items: center; gap: 10px; }
+.scale-mode { font-size: 13px; color: var(--text2); width: 66px; flex-shrink: 0; text-align: right; }
+.scale-chip { flex: 1 1 0; min-width: 0; height: 28px; border-radius: 6px; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; }
 .chip-label { font-style: normal; font-size: 11px; }
 
 .preview-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; flex: 1; align-content: start; }

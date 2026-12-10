@@ -254,6 +254,16 @@
   flex-direction: column;
   overflow-y: hidden;
 }
+/* 项目概览：内容不足一屏时页脚版权条靠底，长内容照常滚动 */
+.app-main.app-main--overview {
+  display: flex;
+  flex-direction: column;
+}
+.app-main.app-main--overview > .overview-page {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
 /* 图标通用 */
 .icon {
   width: 18px;

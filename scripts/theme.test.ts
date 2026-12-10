@@ -13,8 +13,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { contrastRatio, deriveBrandScale, buildPaletteCss, hexToHsl, hslToHex } from '../src/shared/colorScale.js'
-import { isValidTheme } from '../src/server/studioConfig.js'
+import { isValidTheme, isValidFeatures } from '../src/server/studioConfig.js'
 import {
+  canComposeTheme,
   detectThemeState,
   planThemeFiles,
   syncThemeFiles,
@@ -71,8 +72,8 @@ ok('buildPaletteCss：预设产出 :root/.dark 与 brand token', () => {
   assert.ok(css.includes('--vp-home-hero-name-background'), 'ocean 预设应带 hero 渐变')
 })
 
-ok('buildPaletteCss：footer.enabled 隐藏原生页脚', () => {
-  const css = buildPaletteCss({ preset: 'ocean', footer: { enabled: true } })
+ok('buildPaletteCss：hideNativeFooter 隐藏原生页脚', () => {
+  const css = buildPaletteCss({ preset: 'ocean' }, { hideNativeFooter: true })
   assert.ok(css.includes('.VPFooter {') && css.includes('display: none;'))
 })
 
@@ -81,44 +82,96 @@ ok('buildPaletteCss：手动 brand 覆盖预设', () => {
   assert.ok(css.includes('#123456'), 'brand-3 应为手动 light 色')
 })
 
-// ---------- isValidTheme ----------
+// ---------- isValidTheme（仅主题外观） ----------
 
 ok('isValidTheme：合法结构通过', () => {
   assert.ok(isValidTheme({}))
   assert.ok(isValidTheme({ preset: 'ocean', brand: { light: '#0284c7', dark: '#38bdf8' } }))
-  assert.ok(isValidTheme({
+  assert.ok(isValidTheme({ compose: true }))
+  assert.ok(isValidTheme({ compose: false, preset: 'ocean' }))
+})
+
+ok('isValidTheme：非外观字段与非法结构拒绝', () => {
+  assert.ok(!isValidTheme('x'))
+  assert.ok(!isValidTheme({ unknown: 1 }))
+  assert.ok(!isValidTheme({ preset: 'nope' }))
+  assert.ok(!isValidTheme({ brand: { light: 'red' } }))
+  assert.ok(!isValidTheme({ compose: 'yes' }))
+  // footer / homeBlocks / pricing / ads 已迁到 features，不再属于 theme
+  assert.ok(!isValidTheme({ footer: { enabled: true } }))
+  assert.ok(!isValidTheme({ homeBlocks: [] }))
+  assert.ok(!isValidTheme({ pricing: {} }))
+  assert.ok(!isValidTheme({ ads: {} }))
+})
+
+// ---------- isValidFeatures（页面内容扩展 + 构建增强） ----------
+
+ok('isValidFeatures：合法结构通过', () => {
+  assert.ok(isValidFeatures({}))
+  assert.ok(isValidFeatures({
     footer: { enabled: true, logo: '/images/logo.png', copyright: '© x', icp: '陕ICP备x', policeCode: '陕公网安备 61040402000129 号', links: [{ text: 'a', link: '/a' }] },
     homeBlocks: [
       { type: 'cta', title: 't', primaryText: 'p', primaryLink: '/p' },
       { type: 'cards', items: [{ title: 'c', link: '/c', __uid: 'x' }] },
       { type: 'gallery', items: [{ image: '/i.png' }] }
-    ]
+    ],
+    pricing: {
+      enabled: true,
+      title: '价格方案',
+      description: '按需选购',
+      plans: [
+        {
+          name: '专业版',
+          icon: '🔥',
+          description: '适用于中型业务',
+          price: '¥ 199',
+          priceSuffix: '/ 月',
+          note: '按年付 ¥ 1990',
+          buttonText: '订阅专业版',
+          buttonLink: '/contact',
+          recommended: true,
+          recommendedText: '推荐',
+          features: [{ text: '500 万 Token / 月', included: true }, { text: '空间 API', included: false }]
+        }
+      ]
+    },
+    ads: { enabled: true, items: [{ title: '赞助商', image: '/images/a.png', link: 'https://x', description: 'd', __uid: 'u' }] },
+    llms: { enabled: true, intro: 'x' },
+    seo: { perPageMeta: true, autoDescription: false },
+    sitemap: { enabled: true, lastmodFromFile: true }
   }))
 })
 
-ok('isValidTheme：非法结构拒绝', () => {
-  assert.ok(!isValidTheme('x'))
-  assert.ok(!isValidTheme({ unknown: 1 }))
-  assert.ok(!isValidTheme({ preset: 'nope' }))
-  assert.ok(!isValidTheme({ brand: { light: 'red' } }))
-  assert.ok(!isValidTheme({ footer: { enabled: 'yes' } }))
-  assert.ok(!isValidTheme({ footer: { links: [{ text: 'a' }] } }))
-  assert.ok(!isValidTheme({ homeBlocks: [{ type: 'weird' }] }))
-  assert.ok(!isValidTheme({ homeBlocks: [{ type: 'cta' }] }))
-  assert.ok(!isValidTheme({ homeBlocks: [{ type: 'cards', items: 'x' }] }))
-})
-
-ok('isValidTheme：ads 合法结构通过 / 非法结构拒绝', () => {
+ok('isValidFeatures：非法结构拒绝', () => {
+  assert.ok(!isValidFeatures('x'))
+  assert.ok(!isValidFeatures({ unknown: 1 }))
+  assert.ok(!isValidFeatures({ footer: { enabled: 'yes' } }))
+  // 只填文字、不填链接是合法的（页脚渲染为纯文本）；没有 text 才非法
+  assert.ok(isValidFeatures({ footer: { links: [{ text: '仅文字' }] } }))
+  assert.ok(isValidFeatures({ footer: { links: [{ text: '仅文字', link: '' }] } }))
+  assert.ok(!isValidFeatures({ footer: { links: [{ link: '/a' }] } }))
+  assert.ok(!isValidFeatures({ footer: { links: [{ text: 1 }] } }))
+  assert.ok(!isValidFeatures({ homeBlocks: [{ type: 'weird' }] }))
+  assert.ok(!isValidFeatures({ homeBlocks: [{ type: 'cta' }] }))
+  assert.ok(!isValidFeatures({ homeBlocks: [{ type: 'cards', items: 'x' }] }))
+  assert.ok(!isValidFeatures({ pricing: { enabled: 'yes' } }))
+  assert.ok(!isValidFeatures({ pricing: { plans: {} } }))
+  assert.ok(!isValidFeatures({ pricing: { plans: [{ name: 1 }] } }))
+  assert.ok(!isValidFeatures({ pricing: { plans: [{ name: 'x', recommended: 'yes' }] } }))
+  assert.ok(!isValidFeatures({ pricing: { plans: [{ name: 'x', features: [{ text: 1 }] }] } }))
+  assert.ok(!isValidFeatures({ pricing: { plans: [{ name: 'x', unknown: 1 }] } }))
   // title 已不是必填（UI 只留图片与链接），只给图片同样合法
-  assert.ok(isValidTheme({ ads: { enabled: true, items: [{ title: '赞助商', image: '/images/a.png', link: 'https://x', description: 'd', __uid: 'u' }] } }))
-  assert.ok(isValidTheme({ ads: { items: [{ image: '/a.png' }] } }))
-  assert.ok(isValidTheme({ ads: { items: [{ link: 'https://x' }] } }))
-  assert.ok(!isValidTheme({ ads: 'x' }))
-  assert.ok(!isValidTheme({ ads: { enabled: 'yes' } }))
-  assert.ok(!isValidTheme({ ads: { items: {} } }))
-  // 填了就必须是字符串（历史字段同样受限）
-  assert.ok(!isValidTheme({ ads: { items: [{ image: 1 }] } }))
-  assert.ok(!isValidTheme({ ads: { items: [{ title: 't', link: 1 }] } }))
+  assert.ok(isValidFeatures({ ads: { enabled: true, items: [{ title: '赞助商', image: '/images/a.png', link: 'https://x', description: 'd', __uid: 'u' }] } }))
+  assert.ok(isValidFeatures({ ads: { items: [{ image: '/a.png' }] } }))
+  assert.ok(isValidFeatures({ ads: { items: [{ link: 'https://x' }] } }))
+  assert.ok(!isValidFeatures({ ads: 'x' }))
+  assert.ok(!isValidFeatures({ ads: { enabled: 'yes' } }))
+  assert.ok(!isValidFeatures({ ads: { items: {} } }))
+  assert.ok(!isValidFeatures({ ads: { items: [{ image: 1 }] } }))
+  assert.ok(!isValidFeatures({ ads: { items: [{ title: 't', link: 1 }] } }))
+  assert.ok(!isValidFeatures({ llms: { enabled: 'yes' } }))
+  assert.ok(!isValidFeatures({ seo: { perPageMeta: 'yes' } }))
+  assert.ok(!isValidFeatures({ sitemap: { enabled: 1 } }))
 })
 
 // ---------- 文件规划状态机（临时目录） ----------
@@ -136,9 +189,19 @@ function rmTmp(root: string): void {
 
 const fullTheme: StudioConfig = {
   theme: {
-    preset: 'ocean',
+    preset: 'ocean'
+  },
+  features: {
     footer: { enabled: true, copyright: '© 2026 测试', icp: '陕ICP备123号', policeCode: '61040402000129' },
-    homeBlocks: [{ type: 'cta', title: '开始使用', primaryText: '立即咨询', primaryLink: '/contact' }]
+    homeBlocks: [{ type: 'cta', title: '开始使用', primaryText: '立即咨询', primaryLink: '/contact' }],
+    pricing: {
+      enabled: true,
+      title: '按需选购',
+      description: '每个空间独立计费',
+      plans: [
+        { name: '专业版', price: '¥ 199', priceSuffix: '/ 月', buttonText: '订阅', buttonLink: '/contact', recommended: true, features: [{ text: '500 万 Token / 月' }, { text: '空间 API', included: false }] }
+      ]
+    }
   }
 }
 
@@ -150,6 +213,7 @@ ok('planThemeFiles：free 态完整主题 → 入口+布局+数据+样式', () =
     assert.ok(keys.includes('theme/index.mts'))
     assert.ok(keys.includes('theme/studio/StudioLayout.vue'))
     assert.ok(keys.includes('theme/studio/HomeBlocks.vue'))
+    assert.ok(keys.includes('theme/studio/StudioPricing.vue'))
     assert.ok(keys.includes('theme/studio/StudioFooter.vue'))
     assert.ok(keys.includes('theme/studio/theme-data.mjs'))
     assert.ok(keys.includes('theme/studio/palette.css'))
@@ -158,10 +222,37 @@ ok('planThemeFiles：free 态完整主题 → 入口+布局+数据+样式', () =
     assert.ok(plan.files.get('theme/index.mts')!.includes(THEME_MARKER))
     assert.ok(plan.files.get('theme/index.mts')!.includes("import './studio/palette.css'"))
     assert.ok(plan.files.get('theme/studio/theme-data.mjs')!.includes('陕ICP备123号'))
+    assert.ok(plan.files.get('theme/studio/theme-data.mjs')!.includes('按需选购'), '价格方案应写入主题数据')
     const footerVue = plan.files.get('theme/studio/StudioFooter.vue')!
     assert.ok(footerVue.includes('https://www.sssi.cn/images/beian.png'), '公安备案官方图标缺失')
     assert.ok(footerVue.includes('{{ footer.policeCode }}'), '应原样输出用户填写的完整备案文字')
     assert.ok(footerVue.includes('https://beian.mps.gov.cn/'), '公安备案官网链接缺失')
+  } finally { rmTmp(root) }
+})
+
+ok('富页脚链接：只填文字也保留，无链接渲染为纯文本', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const plan = planThemeFiles(vpDir, {
+      features: {
+        footer: {
+          enabled: true,
+          links: [
+            { text: '关于我们', link: '/about' },
+            { text: '友情链接' },
+            { text: '', link: '/x' }
+          ]
+        }
+      }
+    })
+    const data = plan.files.get('theme/studio/theme-data.mjs')!
+    const footerVue = plan.files.get('theme/studio/StudioFooter.vue')!
+    const css = plan.files.get('theme/studio/studio.css')!
+    assert.ok(data.includes('关于我们'), '正常链接应写入主题数据')
+    assert.ok(data.includes('友情链接'), '只填文字的链接不能被过滤掉')
+    assert.ok(!data.includes('"link": "/x"'), '没有文字的条目应被丢弃')
+    assert.ok(footerVue.includes('v-else class="studio-footer-link-text"'), '无链接时应渲染纯文本而不是空 <a>')
+    assert.ok(css.includes('.studio-footer-link-text'), '纯文本链接需要与链接同款样式')
   } finally { rmTmp(root) }
 })
 
@@ -185,6 +276,19 @@ ok('生成样式：首页区块与页脚共用官方 1152 内容列，页脚仅�
     assert.ok(blocks.includes('studio-card-index'), '卡片应带两位序号（01/02…）')
     assert.ok(blocks.includes('padIndex(ci)'), '序号应由 padIndex 补零生成')
     assert.ok(blocks.includes('studio-gallery-caption'), '图片墙说明浮层缺失')
+    // 价格方案：独立组件，推荐档高亮 + 权益包含/未包含
+    const pricingVue = plan.files.get('theme/studio/StudioPricing.vue')!
+    const pricingCss = css.slice(css.indexOf('.studio-pricing {'), css.indexOf('/* ---------- Studio 富页脚 ---------- */'))
+    assert.ok(layout.includes('<StudioPricing v-if="themeData.pricing" :pricing="themeData.pricing" />'), '布局应渲染价格方案')
+    assert.ok(pricingVue.includes('studio-plan--recommended'), '推荐档应有高亮样式')
+    assert.ok(pricingVue.includes("item.included === false ? '−' : '✓'"), '权益项应区分包含/未包含')
+    assert.ok(pricingCss.includes('.studio-pricing-inner { max-width: 1152px; margin: 0 auto; }'), '价格方案应与内容列同宽')
+    assert.ok(pricingCss.includes('border-radius: 12px'), '套餐卡片圆角应为 12px')
+    // 卡片图标：Emoji / 文本 与 图片路径必须分流渲染，否则 Emoji 会被当成坏图 src
+    assert.ok(blocks.includes('studio-card-emoji'), '卡片图标应支持 Emoji / 文本渲染')
+    assert.ok(blocks.includes('isImageIcon(c.icon)'), '图片图标与 Emoji 应分流')
+    assert.ok(!blocks.includes('<img :src="c.icon"'), '不得把 Emoji 直接当图片 src')
+    assert.ok(css.includes('.studio-gallery-arrow'), '带链接的图片墙条目应有跳转角标')
     // 圆角统一 12px：CTA / 卡片组 / 图片墙
     const ctaRule = css.slice(css.indexOf('.studio-cta {'), css.indexOf('.studio-cta-title'))
     assert.ok(ctaRule.includes('border-radius: 12px'), 'CTA 圆角应为 12px')
@@ -298,7 +402,7 @@ ok('planThemeFiles：仅广告位也生成布局，卡片经 #aside-ads-before �
   const { root, vpDir } = mkTmp()
   try {
     const cfg: StudioConfig = {
-      theme: {
+      features: {
         ads: {
           enabled: true,
           items: [
@@ -332,6 +436,34 @@ ok('planThemeFiles：仅广告位也生成布局，卡片经 #aside-ads-before �
   } finally { rmTmp(root) }
 })
 
+ok('planThemeFiles：仅价格方案也生成布局，无有效套餐时不生成', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const cfg: StudioConfig = {
+      features: {
+        pricing: {
+          enabled: true,
+          title: '价格方案',
+          plans: [
+            { name: '专业版', price: '¥ 199', priceSuffix: '/ 月', recommended: true, features: [{ text: '500 万 Token / 月' }, { text: '空间 API', included: false }] },
+            { name: '', features: [] }
+          ]
+        }
+      }
+    }
+    const plan = planThemeFiles(vpDir, cfg)
+    assert.ok(plan.files.has('theme/studio/StudioPricing.vue'), '价格方案应生成独立组件')
+    assert.ok(plan.files.get('theme/studio/StudioLayout.vue')!.includes('<StudioPricing'), '布局应挂载价格方案')
+    const data = plan.files.get('theme/studio/theme-data.mjs')!
+    assert.ok(data.includes('专业版'))
+    assert.ok(data.includes('"included": true'), '包含的权益应写入 true')
+    assert.ok(data.includes('"included": false'), '未包含的权益应写入 false')
+    const empty = planThemeFiles(vpDir, { features: { pricing: { enabled: true, plans: [{ name: '', features: [] }] } } })
+    assert.equal(empty.files.size, 0, '无有效套餐时不应生成主题文件')
+  } finally { rmTmp(root) }
+})
+
+
 ok('planThemeFiles：custom 态 → 不生成文件、产出注入 CSS 与 skipped', () => {
   const { root, vpDir } = mkTmp()
   try {
@@ -350,9 +482,137 @@ ok('planThemeFiles：custom 态广告位不可用并给出提示', () => {
   try {
     fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
     fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
-    const plan = planThemeFiles(vpDir, { theme: { ads: { enabled: true, items: [{ title: 'x' }] } } })
+    const plan = planThemeFiles(vpDir, { features: { ads: { enabled: true, items: [{ title: 'x' }] } } })
     assert.equal(plan.files.size, 0)
     assert.ok(plan.skipped && plan.skipped.includes('广告位'))
+  } finally { rmTmp(root) }
+})
+
+// ---------- 融合模式：保留用户主题能力，仅替换 Layout ----------
+
+const composeTheme: StudioConfig = {
+  theme: {
+    ...fullTheme.theme,
+    compose: true
+  },
+  features: fullTheme.features
+}
+
+ok('planThemeFiles：custom + compose → 生成遮蔽入口并 extends 用户主题', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
+    assert.equal(detectThemeState(vpDir), 'custom')
+    assert.equal(canComposeTheme(vpDir), true, 'index.ts 应可被 index.mts 遮蔽')
+
+    const plan = planThemeFiles(vpDir, composeTheme)
+    const entry = plan.files.get('theme/index.mts')
+    assert.ok(entry, '应生成 theme/index.mts 融合入口')
+    assert.ok(entry!.includes("import userTheme from './index.ts'"), '入口应显式导入用户入口')
+    assert.ok(entry!.includes('extends: userTheme'), '入口应 extends 用户主题（保留 enhanceApp/setup）')
+    assert.ok(entry!.includes('...userTheme'), '应展开用户主题对象（保留 NotFound 等字段）')
+    assert.ok(entry!.includes('Layout: StudioLayout'), '有区块/页脚需求时应替换 Layout')
+    assert.ok(entry!.includes(THEME_MARKER), '融合入口也必须是 Studio 可识别文件')
+    assert.ok(plan.files.has('theme/studio/StudioLayout.vue'))
+    assert.equal(plan.injectCss, null, '融合态配色走生成文件，不应再叠加 head 注入')
+    assert.equal(plan.skipped, undefined)
+    // 用户入口原文件绝不被写入 plan
+    assert.ok(!plan.files.has('theme/index.ts'))
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：custom + compose 广告位可用 → 生成布局并渲染广告', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
+    const plan = planThemeFiles(vpDir, {
+      theme: { compose: true },
+      features: { ads: { enabled: true, items: [{ image: '/images/ad.png', link: 'https://example.com' }] } }
+    })
+    const entry = plan.files.get('theme/index.mts')!
+    assert.ok(entry.includes('Layout: StudioLayout'), '有广告位时应使用 Studio 布局')
+    assert.ok(plan.files.has('theme/studio/StudioAds.vue'))
+    assert.ok(plan.files.get('theme/studio/StudioLayout.vue')!.includes('#aside-ads-before'))
+    assert.ok(plan.files.get('theme/studio/theme-data.mjs')!.includes('/images/ad.png'))
+    assert.equal(plan.skipped, undefined)
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：custom + compose 仅配色 → 不覆盖用户 Layout', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
+    const plan = planThemeFiles(vpDir, { theme: { preset: 'ocean', compose: true } })
+    const entry = plan.files.get('theme/index.mts')!
+    assert.ok(entry.includes("import './studio/palette.css'"), '仅配色也应引入 palette')
+    assert.ok(!entry.includes('StudioLayout'), '没有区块/页脚/广告时不得覆盖用户 Layout')
+    assert.ok(!entry.includes('Layout: StudioLayout'))
+    assert.ok(entry.includes('extends: userTheme'))
+    assert.ok(plan.files.has('theme/studio/palette.css'))
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：custom + compose 无法遮蔽 index.mjs → 降级并说明', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(vpDir, 'theme', 'index.mjs'), 'export default {}')
+    assert.equal(canComposeTheme(vpDir), false, 'index.mjs 已是最高优先级，不能被遮蔽')
+    const plan = planThemeFiles(vpDir, composeTheme)
+    assert.equal(plan.files.size, 0)
+    assert.ok(plan.skipped && plan.skipped.includes('index.mjs'))
+    // 仍保留 custom 态兜底：配色经 head 注入
+    assert.ok(plan.injectCss && plan.injectCss.includes('--vp-c-brand-1'))
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：融合入口多次 sync 幂等（不会把自己的入口当成用户入口）', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
+    const backup = new BackupManager(vpDir, root)
+    syncThemeFiles(vpDir, composeTheme, backup)
+    // 第二次规划：index.mts 已存在且是 Studio 文件，必须仍找到用户 index.ts 作为基座
+    const plan2 = planThemeFiles(vpDir, composeTheme)
+    const entry2 = plan2.files.get('theme/index.mts')!
+    assert.ok(entry2.includes("import userTheme from './index.ts'"))
+    assert.ok(entry2.includes('extends: userTheme'))
+    assert.ok(!entry2.includes('...DefaultTheme'), '不得退化为 DefaultTheme 基座')
+  } finally { rmTmp(root) }
+})
+
+ok('syncThemeFiles：融合入口随开关增删，用户文件与目录永不被动', () => {
+
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    const userEntry = path.join(vpDir, 'theme', 'index.ts')
+    const userLayout = path.join(vpDir, 'theme', 'Layout.vue')
+    fs.writeFileSync(userEntry, "export default { extends: 'user-theme' }")
+    fs.writeFileSync(userLayout, '<template><div>my layout</div></template>')
+    const backup = new BackupManager(vpDir, root)
+
+    const r1 = syncThemeFiles(vpDir, composeTheme, backup)
+    assert.ok(r1.created.includes('theme/index.mts'), `应创建融合入口，got ${JSON.stringify(r1)}`)
+    assert.ok(fs.existsSync(userEntry), '用户入口不得被改动')
+    assert.ok(fs.existsSync(userLayout), '用户 Layout 不得被改动')
+    assert.ok(fs.readFileSync(userEntry, 'utf-8').includes('user-theme'))
+    assert.equal(detectThemeState(vpDir), 'custom')
+    // 已有用户目录绝不能记成 Studio 创建（否则清空时可能 rmdir 用户目录）
+    assert.equal(readThemeManifest(vpDir)!.themeDirCreated, false)
+
+    // 关闭融合模式 → 只删除 Studio 标记文件，用户目录与文件保留
+    const r2 = syncThemeFiles(vpDir, { theme: { preset: 'ocean' } }, backup)
+    assert.ok(r2.removed.includes('theme/index.mts'))
+    assert.ok(!fs.existsSync(path.join(vpDir, 'theme', 'index.mts')))
+    assert.ok(fs.existsSync(userEntry), '用户入口不得被删除')
+    assert.ok(fs.existsSync(userLayout), '用户 Layout 不得被删除')
+    assert.ok(fs.existsSync(path.join(vpDir, 'theme')))
+    assert.equal(detectThemeState(vpDir), 'custom')
   } finally { rmTmp(root) }
 })
 
@@ -423,7 +683,7 @@ ok('syncThemeFiles：广告文件随配置增删，manifest 同步且清空后�
   const { root, vpDir } = mkTmp()
   try {
     const backup = new BackupManager(vpDir, root)
-    const cfg: StudioConfig = { theme: { ads: { enabled: true, items: [{ title: 'a', link: 'https://x' }] } } }
+    const cfg: StudioConfig = { features: { ads: { enabled: true, items: [{ title: 'a', link: 'https://x' }] } } }
     const r1 = syncThemeFiles(vpDir, cfg, backup)
     assert.ok(r1.created.includes('theme/studio/StudioAds.vue'))
     assert.ok(readThemeManifest(vpDir)!.files.includes('theme/studio/StudioAds.vue'))

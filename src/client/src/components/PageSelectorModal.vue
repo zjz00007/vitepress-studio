@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NInput, NModal, NSpin, NTab, NTabs, createDiscreteApi } from 'naive-ui'
 import { useStudio } from '../store'
+import { groupColumns } from '../lib/columns'
 import { api } from '../api'
 import type { ColumnEntry, PageNode } from '../../../shared/types'
 
@@ -58,13 +59,27 @@ watch(
   }
 )
 
-const columnEntries = computed(() =>
-  columns.value.map((c) => ({
-    dir: c.dir,
-    name: c.label ?? c.dir.split('/').pop() ?? c.dir,
-    articles: c.articles
-  }))
-)
+/** 叠加本地待保存的中文名，和栏目管理保持同一套显示名 */
+const labeledColumns = computed(() => {
+  const labels = studio.config.columns ?? {}
+  return columns.value.map((c) => ({ ...c, label: labels[c.dir]?.label ?? c.label }))
+})
+
+/** 与栏目管理共用分组规则：tech/dev、tech/guide 缩进到 tech 下面 */
+const columnRows = computed(() => groupColumns(labeledColumns.value))
+
+function columnName(c: ColumnEntry): string {
+  return c.label ?? c.dir.split('/').pop() ?? c.dir
+}
+
+/** 纯分组目录（本身不是栏目）的组头显示名 */
+function groupTitle(dir: string): string {
+  return studio.config.columns?.[dir]?.label ?? dir
+}
+
+function dirIndent(depth: number): Record<string, string> {
+  return { paddingLeft: `${10 + depth * 18}px` }
+}
 
 function selectDir(dir: string): void {
   selectedDir.value = dir
@@ -183,7 +198,7 @@ function confirm(): void {
     </NTabs>
 
     <template v-if="mode === 'page'">
-      <NInput v-model:value="keyword" placeholder="搜索标题、文件名或路由（搜索时显示全站匹配结果）…" clearable style="margin-bottom: 12px" />
+      <NInput v-model:value="keyword" placeholder="搜索标题、文件名或路由…" clearable style="margin-bottom: 12px" />
       <NSpin v-if="!studio.loaded" />
       <div v-else class="picker-body">
         <!-- 左栏：栏目（与栏目管理同源） -->
@@ -191,18 +206,26 @@ function confirm(): void {
           <div class="pane-title">栏目</div>
           <NSpin v-if="columnsLoading" size="small" style="margin: 24px auto" />
           <div v-else class="dir-list">
-            <NEmpty v-if="columnEntries.length === 0" description="暂无栏目，请先在栏目管理中添加" size="small" style="margin-top: 40px" />
-            <button
-              v-for="d in columnEntries"
-              :key="d.dir"
-              type="button"
-              class="dir-row"
-              :class="{ active: !keyword && selectedDir === d.dir }"
-              @click="selectDir(d.dir)"
-            >
-              <span class="dir-name">{{ d.name }}</span>
-              <span class="dir-count">{{ d.articles }}</span>
-            </button>
+            <NEmpty v-if="columnRows.length === 0" description="暂无栏目，请先在栏目管理中添加" size="small" style="margin-top: 40px" />
+            <template v-for="row in columnRows" :key="row.kind === 'group' ? row.key : row.col.dir">
+              <div v-if="row.kind === 'group'" class="dir-group" :title="`/${row.title}/`">
+                <span class="dir-group-icon" aria-hidden="true">📁</span>
+                <span class="dir-name">{{ groupTitle(row.title) }}</span>
+                <span class="dir-count">{{ row.count }}</span>
+              </div>
+              <button
+                v-else
+                type="button"
+                class="dir-row"
+                :class="{ active: !keyword && selectedDir === row.col.dir }"
+                :style="dirIndent(row.depth)"
+                @click="selectDir(row.col.dir)"
+              >
+                <span v-if="row.depth > 0" class="dir-branch" aria-hidden="true">└</span>
+                <span class="dir-name">{{ columnName(row.col) }}</span>
+                <span class="dir-count">{{ row.col.articles }}</span>
+              </button>
+            </template>
           </div>
         </div>
         <!-- 右栏：文件 -->
@@ -243,8 +266,7 @@ function confirm(): void {
           @keyup.enter="confirm"
         />
         <div class="hint">
-          需带协议，如 https://example.com；也支持 //example.com、mailto: 与 tel:。
-          站内页面请切回「站内页面」。网址会按填写内容原样写入配置。
+          需带协议，如 https://example.com；也支持 //、mailto: 与 tel:。站内页面请切回「站内页面」。
         </div>
       </div>
       <NAlert v-if="urlError" type="error" :bordered="false" style="margin-top: 12px">
@@ -301,6 +323,34 @@ function confirm(): void {
   flex: 1;
   overflow: auto;
   padding: 6px;
+}
+/* 纯分组目录（本身不是栏目）：组头 + 子栏目缩进，与栏目管理保持一致 */
+.dir-group {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px 4px;
+  font-size: 12px;
+  color: var(--text3);
+}
+.dir-group-icon {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 1;
+}
+.dir-group .dir-name {
+  font-weight: 600;
+  color: var(--text2);
+}
+.dir-branch {
+  flex-shrink: 0;
+  width: 16px;
+  margin-left: -16px;
+  color: var(--text4);
+  font-size: 12px;
+  text-align: center;
 }
 .dir-row {
   box-sizing: border-box;

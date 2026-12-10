@@ -116,7 +116,7 @@ async function copyPath(item: ImageItem): Promise<void> {
 function confirmDelete(item: ImageItem): void {
   dialog.warning({
     title: '删除图片',
-    content: `确定删除「${item.name}」吗？删除前会自动备份，可在「备份管理」回滚。若文章仍在引用该图片，请先检查对应页面。`,
+    content: `确定删除「${item.name}」吗？删除前会自动备份。若文章仍引用该图片，请先检查对应页面。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {

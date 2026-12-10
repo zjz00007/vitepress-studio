@@ -31,7 +31,7 @@ async function runFix(): Promise<void> {
   if (fixableItems.value.length === 0) return
   dialog.info({
     title: '一键修复',
-    content: `将为 ${fixableItems.value.length} 个缺少标题的页面按一级标题/文件名补全 Frontmatter title，其余问题仅提示。继续？`,
+    content: `将为 ${fixableItems.value.length} 个缺少标题的页面补全 Frontmatter title，其余问题仅提示。继续？`,
     positiveText: '执行修复',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -131,7 +131,7 @@ const severityText = (s: DiagnosticItem['severity']): string =>
         </table>
       </div>
       <div class="table-foot">
-        <div class="hint">「一键修复」仅自动补全缺失的 title（按 h1 → 文件名），所有修复均先备份再写入。</div>
+        <div class="hint">「一键修复」仅自动补全缺失的 title，修复前自动备份。</div>
       </div>
     </div>
   </div>

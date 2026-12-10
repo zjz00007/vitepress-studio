@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import matter from 'gray-matter'
-import type { SidebarItem, SidebarValue } from '../shared/types.js'
+import type { SidebarItem, SidebarValue, StudioConfig } from '../shared/types.js'
 import { extractTitle, toRoute } from './pages.js'
 
 export type SortRule = 'filename' | 'number-prefix' | 'created'
@@ -320,6 +320,45 @@ export function countNewLinks(existing: SidebarItem[], generated: SidebarItem[])
   }
   walk(generated)
   return n
+}
+
+/**
+ * 栏目发布/同步应写入哪个侧边栏键。
+ * 已有父级侧边栏时优先并入父级（例如 tech/guide → /tech/），
+ * 避免为子栏目新建一个平铺的 /tech/guide/，把原分组侧边栏顶掉。
+ * 没有可归属的父级时才退回到栏目自己的 /dir/。
+ */
+export function resolveSidebarPrefix(sidebar: SidebarValue | undefined, dir: string): string {
+  const clean = dir.replace(/^\/+|\/+$/g, '')
+  const own = clean ? `/${clean}/` : '/'
+  if (!sidebar || Array.isArray(sidebar)) return own
+  let best = ''
+  for (const raw of Object.keys(sidebar)) {
+    const body = raw.replace(/^\/+|\/+$/g, '')
+    const key = body ? `/${body}/` : '/'
+    if (key === '/') continue
+    if (own.startsWith(key) && key.length > best.length) best = key
+  }
+  return best || own
+}
+
+/**
+ * 栏目扫描结果写入目标侧边栏前的包装：
+ * - 目标是栏目自己的 /dir/：保持平铺（新栏目的独立侧边栏）
+ * - 目标是父级 /tech/：包成「子栏目中文名」分组，合并时会被同目录已有分组吸收
+ */
+export function buildColumnSidebar(
+  targetPrefix: string,
+  dir: string,
+  generated: SidebarItem[],
+  labels?: StudioConfig['columns']
+): SidebarItem[] {
+  const clean = dir.replace(/^\/+|\/+$/g, '')
+  if (!clean) return generated
+  const own = `/${clean}/`
+  if (targetPrefix === own || !clean.includes('/')) return generated
+  const label = labels?.[clean]?.label ?? clean.split('/').pop() ?? clean
+  return [{ text: label, collapsed: false, items: generated }]
 }
 
 /**

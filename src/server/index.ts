@@ -19,8 +19,13 @@ import type {
   UploadRequest,
   ImageDeleteRequest,
   SidebarGenerateRequest,
+  PublishCheckRequest,
   PublishPreviewRequest,
   PublishApplyRequest,
+  ColumnSyncPreviewRequest,
+  ColumnSyncApplyRequest,
+  ColumnIndexSkipSummary,
+  ColumnIndexWriteSummary,
   SidebarItem,
   ColumnCreateRequest,
   ColumnDeleteRequest
@@ -46,6 +51,7 @@ import {
   studioConfigPath,
   hashOf,
   isValidTheme,
+  isValidFeatures,
   STUDIO_CONFIG_KEYS
 } from './studioConfig.js'
 import { previewConfigDiff } from './studioConfig.js'
@@ -66,21 +72,26 @@ import { seedStudioConfigAfterSetup } from './setupTakeover.js'
 import { scanPages, extractTitle } from './pages.js'
 import { FileManager, sha1 } from './files.js'
 import {
+  ancestorColumnDirs,
+  columnAutoList,
   columnIndexRelPath,
-  scanColumnArticles,
-  buildIndexContent,
   listBlockLinks,
-  hashIndexContent
+  planColumnIndexWrites,
+  scanColumnIndexData,
+  LIST_START,
+  LIST_END,
+  type ColumnIndexPlan
 } from './column.js'
 import { ContentManager, saveUploadedImage, type MarkdownWriteRequest } from './content.js'
 import { deleteImage, listImages, lookupImage } from './images.js'
 import { scanColumns, buildColumnIndexContent } from './columns.js'
-import { countNewLinks, createDateResolver, generateSidebar, mergesIntoByDir, mergeAddOnly, normalizeSidebar } from './autosidebar.js'
+import { COLUMN_SLUG_RE, MAX_COLUMN_DEPTH, columnDepth, joinColumnDir, normalizeColumnDir } from '../shared/columnPath.js'
+import { buildColumnSidebar, countNewLinks, createDateResolver, generateSidebar, mergesIntoByDir, mergeAddOnly, normalizeSidebar, resolveSidebarPrefix } from './autosidebar.js'
 import { findBrokenLinks } from './links.js'
 import { PreviewScheduler } from './preview.js'
 import { SyncWatcher } from './sync.js'
 import { BuildScheduler, runSmokeTest } from './build.js'
-import { zipDirectory } from './zip.js'
+import { attachmentDisposition, zipDirectory } from './zip.js'
 import { diagnoseProject, fixDiagnostics, type DiagnosticItem } from './diagnostics.js'
 import { buildDeployConfig, applyDeployConfig, type DeployPlatform } from './deploy.js'
 import { cleanupThemeFiles, planThemeFiles, readThemeManifest, syncThemeFiles } from './theme.js'
@@ -792,10 +803,27 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       if (!label) return reply.code(400).send({ error: '缺少栏目名' })
       const slug = (body.slug ?? '').trim().toLowerCase()
       if (!slug) return reply.code(400).send({ error: '缺少目录名' })
-      if (!/^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?$/.test(slug)) {
+      if (!COLUMN_SLUG_RE.test(slug)) {
         return reply.code(400).send({ error: '目录名只能使用小写字母、数字和连字符，且不能以连字符开头或结尾' })
       }
-      const dir = slug
+      // 上级栏目必须真实存在：create(dir) 是 recursive 的，typo 会静默建出一条链
+      const parentDir = normalizeColumnDir(body.parentDir)
+      if (parentDir) {
+        const cleanParent = cleanColumnDir(parentDir)
+        if (!cleanParent) return reply.code(400).send({ error: `上级栏目目录不合法: ${parentDir}` })
+        let isDir = false
+        try {
+          isDir = fs.statSync(ctx.files.resolve(cleanParent)).isDirectory()
+        } catch { /* 不存在按下方报错 */ }
+        if (!isDir) return reply.code(400).send({ error: `上级栏目不存在: ${cleanParent}` })
+      }
+      const dir = joinColumnDir(parentDir, slug)
+      // 层级上限：只限制新建，已有更深目录仍可扫描/删除/同步
+      if (columnDepth(dir) > MAX_COLUMN_DEPTH) {
+        return reply.code(400).send({
+          error: `最多支持 ${MAX_COLUMN_DEPTH} 级栏目，当前将创建第 ${columnDepth(dir)} 级: ${dir}`
+        })
+      }
       const indexRel = columnIndexRelPath(dir)
       if (ctx.files.exists(dir)) return reply.code(400).send({ error: `目录已存在: ${dir}` })
       if (ctx.files.exists(indexRel)) return reply.code(400).send({ error: `栏目页已存在: ${indexRel}` })
@@ -945,26 +973,27 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const body = req.body as SidebarGenerateRequest
     try {
       if (!body?.prefix) return reply.code(400).send({ error: '缺少路由前缀' })
+      const scope = body.scopeDir ?? ''
       const generated = generateSidebar({
         srcDirAbs: ctx.detect.srcDirAbs,
-        scopeDir: body.scopeDir ?? '',
+        scopeDir: scope,
         sortRule: body.sortRule ?? 'filename'
       })
 
       // 读取磁盘上的最新配置计算合并（只增不删）
       const disk = readStudioConfig(ctx.detect.info.vitepressDir)
       const sidebar = normalizeSidebar(disk.config.themeConfig?.sidebar)
-      const existing = sidebar[body.prefix] ?? []
+      // 子栏目优先并入已有父级侧边栏，避免新建平铺键顶掉原分组
+      const prefix = scope ? resolveSidebarPrefix(sidebar, scope) : body.prefix
+      const existing = sidebar[prefix] ?? []
+      const labeled = applyColumnLabels(generated, scope, disk.config.columns, existing)
+      const target = scope ? buildColumnSidebar(prefix, scope, labeled, disk.config.columns) : labeled
       const dateOf = createDateResolver(ctx.detect.srcDirAbs)
-      const merged = mergeAddOnly(
-        existing,
-        applyColumnLabels(generated, body.scopeDir ?? '', disk.config.columns, existing),
-        { dateOf }
-      )
+      const merged = mergeAddOnly(existing, target, { dateOf })
 
-      const addedCount = countNewLinks(existing, generated)
+      const addedCount = countNewLinks(existing, target)
 
-      return { addedCount, mergedItems: merged }
+      return { addedCount, mergedItems: merged, prefix }
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message })
     }
@@ -980,6 +1009,16 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const clean = relPath.replace(/\\/g, '/')
     const idx = clean.lastIndexOf('/')
     return idx === -1 ? '' : clean.slice(0, idx)
+  }
+
+  /** 校验客户端传来的栏目目录：只接受 srcDir 内的相对 POSIX 目录 */
+  function cleanColumnDir(dir: unknown): string | null {
+    if (typeof dir !== 'string') return null
+    const clean = dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!clean) return null
+    const parts = clean.split('/')
+    if (parts.some((p) => !p || p === '.' || p === '..' || p.startsWith('.'))) return null
+    return clean
   }
 
   /**
@@ -1021,35 +1060,162 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     return rename(items, baseDir)
   }
 
+  /**
+   * 栏目页写入统一入口（发布 / 同步共用）：
+   * 先校验所有文件的 baseHash，再一次性备份、写盘；中途失败回滚已写文件。
+   * 旧客户端只传 indexBaseHash 时，仅处理目标栏目页（忽略父级聚合页）。
+   */
+  function applyIndexWrites(
+    writes: ColumnIndexPlan['writes'],
+    opts: { hashes?: Record<string, string | null>; legacyHash?: string | null }
+  ): { ok: true; writes: ColumnIndexWriteSummary[] } | { ok: false; status: number; error: string } {
+    let toWrite = writes.filter((w) => w.changed)
+    if (opts.hashes === undefined) {
+      const legacyHash = opts.legacyHash ?? null
+      toWrite = toWrite.filter((w) => w.kind === 'target')
+      if (toWrite.length > 0) {
+        const w = toWrite[0]
+        if (w.hash !== null && !legacyHash) {
+          return { ok: false, status: 409, error: '缺少栏目页预览校验信息，请重新预览后发布' }
+        }
+        if (w.hash !== legacyHash) {
+          return { ok: false, status: 409, error: '栏目页已被外部修改，请重新发布' }
+        }
+      }
+    } else {
+      for (const w of toWrite) {
+        if (!Object.prototype.hasOwnProperty.call(opts.hashes, w.relPath)) {
+          return { ok: false, status: 409, error: `缺少栏目页预览校验信息：${w.relPath}，请重新预览` }
+        }
+        if (w.hash !== opts.hashes[w.relPath]) {
+          return { ok: false, status: 409, error: `栏目页已被外部修改：${w.relPath}，请重新预览` }
+        }
+      }
+    }
+
+    if (toWrite.length === 0) return { ok: true, writes: [] }
+
+    const existing: string[] = []
+    const created: string[] = []
+    for (const w of toWrite) {
+      const abs = ctx.files.resolveWritable(w.relPath)
+      if (w.before === null) created.push(abs)
+      else existing.push(abs)
+    }
+
+    let backupId: string | null = null
+    try {
+      if (existing.length > 0) backupId = ctx.backup.create(existing, undefined, created)
+      for (const w of toWrite) {
+        const abs = ctx.files.resolveWritable(w.relPath)
+        fs.mkdirSync(path.dirname(abs), { recursive: true })
+        fs.writeFileSync(abs, w.after, 'utf-8')
+      }
+    } catch (e) {
+      if (backupId) ctx.backup.restore(backupId)
+      else for (const abs of created) fs.rmSync(abs, { force: true })
+      return { ok: false, status: 400, error: `栏目页写入失败：${(e as Error).message}` }
+    }
+
+    return { ok: true, writes: toWrite.map((w) => ({
+      dir: w.dir,
+      relPath: w.relPath,
+      kind: w.kind,
+      hash: w.hash,
+      created: w.created,
+      changed: w.changed,
+      requiresMarker: w.requiresMarker
+    })) }
+  }
+
+  function summarizeIndexWrites(
+    writes: ColumnIndexPlan['writes'],
+    onlyChanged = false
+  ): ColumnIndexWriteSummary[] {
+    return writes
+      .filter((w) => !onlyChanged || w.changed)
+      .map((w) => ({
+        dir: w.dir,
+        relPath: w.relPath,
+        kind: w.kind,
+        hash: w.hash,
+        created: w.created,
+        changed: w.changed,
+        requiresMarker: w.requiresMarker
+      }))
+  }
+
+  function summarizeIndexSkips(skips: ColumnIndexPlan['skipped']): ColumnIndexSkipSummary[] {
+    return skips.map((s) => ({
+      dir: s.dir,
+      relPath: s.relPath,
+      kind: s.kind,
+      reason: s.reason
+    }))
+  }
+
   app.post('/api/publish/check', async (req) => {
-    const { relPath } = (req.body ?? {}) as { relPath?: string }
+    const body = (req.body ?? {}) as PublishCheckRequest
+    const { relPath } = body
     const clean = (relPath ?? '').replace(/\\/g, '/')
     if (!clean || !MD_EXT_RE.test(clean)) return { applicable: false, reason: '仅支持 Markdown 文档' }
     if (INDEX_MD_RE.test(clean.split('/').pop() ?? '')) {
       return { applicable: false, reason: 'index.md 即栏目页，无需发布' }
     }
-    const dir = columnDirOf(clean)
-    if (!dir) return { applicable: false, reason: '根目录文章请手动维护首页链接与侧边栏' }
+    const rawDir = columnDirOf(clean)
+    if (!rawDir) return { applicable: false, reason: '根目录文章请手动维护首页链接与侧边栏' }
+    const dir = cleanColumnDir(rawDir)
+    if (!dir) return { applicable: false, reason: '非法栏目目录' }
 
     const indexRel = columnIndexRelPath(dir)
     const indexExists = ctx.files.exists(indexRel)
     const indexContent = indexExists ? ctx.files.readFile(indexRel).content : null
     const route = clean.replace(MD_EXT_RE, '')
-    const prefix = `/${dir}/`
     const disk = readStudioConfig(ctx.detect.info.vitepressDir)
-    const existing = normalizeSidebar(disk.config.themeConfig?.sidebar)[prefix] ?? []
-    const generated = generateSidebar({
+    const columns = body.columns ?? disk.config.columns
+    const plan = planColumnIndexWrites({
       srcDirAbs: ctx.detect.srcDirAbs,
-      scopeDir: dir,
-      sortRule: 'filename'
+      dir,
+      columns,
+      allowAppendWithoutMarker: true
     })
+    const ancestors = ancestorColumnDirs(dir).map((ancestor) => {
+      const relPath = columnIndexRelPath(ancestor)
+      const content = ctx.files.exists(relPath) ? ctx.files.readFile(relPath).content : null
+      return {
+        dir: ancestor,
+        relPath,
+        exists: content !== null,
+        hasListBlock: content !== null && content.includes(LIST_START) && content.includes(LIST_END),
+        autoList: columnAutoList(columns, ancestor),
+        inList: listBlockLinks(content).has('/' + route)
+      }
+    })
+
+    const sidebarConfig = normalizeSidebar(disk.config.themeConfig?.sidebar)
+    // 子栏目优先并入已有父级侧边栏（tech/guide → /tech/），避免新建平铺键顶掉分组
+    const prefix = resolveSidebarPrefix(sidebarConfig, dir)
+    const existing = sidebarConfig[prefix] ?? []
+    const generated = buildColumnSidebar(
+      prefix,
+      dir,
+      generateSidebar({
+        srcDirAbs: ctx.detect.srcDirAbs,
+        scopeDir: dir,
+        sortRule: 'filename'
+      }),
+      columns
+    )
     return {
       applicable: true,
       dir,
       indexRel,
       indexExists,
-      hasListBlock: indexContent !== null && indexContent.includes('studio:article-list:start'),
+      hasListBlock: indexContent !== null && indexContent.includes(LIST_START) && indexContent.includes(LIST_END),
       inList: listBlockLinks(indexContent).has('/' + route),
+      autoList: columnAutoList(columns, dir),
+      needsPublish: plan.writes.some((w) => w.changed),
+      ancestors,
       articleTitle: extractTitle(ctx.files.absolute(clean)),
       sidebar: { prefix, addedCount: countNewLinks(existing, generated) }
     }
@@ -1059,32 +1225,54 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const body = req.body as PublishPreviewRequest
     const clean = (body?.relPath ?? '').replace(/\\/g, '/')
     if (!clean || !MD_EXT_RE.test(clean)) return reply.code(400).send({ error: '仅支持 Markdown 文档' })
-    const dir = columnDirOf(clean)
-    if (!dir) return reply.code(400).send({ error: '根目录文章不支持栏目发布' })
+    const rawDir = columnDirOf(clean)
+    if (!rawDir) return reply.code(400).send({ error: '根目录文章不支持栏目发布' })
+    const dir = cleanColumnDir(rawDir)
+    if (!dir) return reply.code(400).send({ error: '非法栏目目录' })
 
     const indexRel = columnIndexRelPath(dir)
     const indexExists = ctx.files.exists(indexRel)
     const indexBefore = indexExists ? ctx.files.readFile(indexRel).content : null
-    const articles = scanColumnArticles(ctx.detect.srcDirAbs, dir)
-    const indexAfter = buildIndexContent(indexBefore, dir, articles)
+    const diskCfg = readStudioConfig(ctx.detect.info.vitepressDir).config
+    const columns = body.columns ?? diskCfg.columns
+    // 发布流自动更新目标栏目页 + 所有受管父栏目聚合页（父栏目保留子栏目分组）
+    const plan = planColumnIndexWrites({
+      srcDirAbs: ctx.detect.srcDirAbs,
+      dir,
+      columns,
+      allowAppendWithoutMarker: true
+    })
+    const target = plan.writes.find((w) => w.kind === 'target')
+    const indexAfter = target?.after ?? indexBefore ?? ''
+    const { articles } = scanColumnIndexData(ctx.detect.srcDirAbs, dir, columns)
 
-    const prefix = `/${dir}/`
+    const sidebarConfig = normalizeSidebar(diskCfg.themeConfig?.sidebar)
+    const prefix = resolveSidebarPrefix(sidebarConfig, dir)
     const existing = Array.isArray(body.sidebarExisting)
       ? body.sidebarExisting
-      : normalizeSidebar(readStudioConfig(ctx.detect.info.vitepressDir).config.themeConfig?.sidebar)[prefix] ?? []
-    const generated = generateSidebar({
-      srcDirAbs: ctx.detect.srcDirAbs,
-      scopeDir: dir,
-      sortRule: 'filename'
-    })
+      : sidebarConfig[prefix] ?? []
+    const generated = buildColumnSidebar(
+      prefix,
+      dir,
+      generateSidebar({
+        srcDirAbs: ctx.detect.srcDirAbs,
+        scopeDir: dir,
+        sortRule: 'filename'
+      }),
+      columns
+    )
     const merged = mergeAddOnly(existing, generated, { dateOf: createDateResolver(ctx.detect.srcDirAbs) })
     return {
       dir,
       indexRel,
-      indexCreate: !indexExists,
+      indexCreate: indexBefore === null && target !== undefined,
       indexBefore,
       indexAfter,
-      indexHash: hashIndexContent(indexBefore),
+      indexHash: target?.hash ?? (indexBefore === null ? null : sha1(indexBefore)),
+      autoList: columnAutoList(columns, dir),
+      requiresMarker: target?.requiresMarker === true,
+      indexWrites: summarizeIndexWrites(plan.writes, true),
+      skipped: summarizeIndexSkips(plan.skipped),
       articles: articles.map((a) => ({ title: a.title, url: '/' + a.route, dated: a.dated })),
       sidebar: { prefix, mergedItems: merged, addedCount: countNewLinks(existing, generated) }
     }
@@ -1094,27 +1282,171 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const body = req.body as PublishApplyRequest
     const clean = (body?.relPath ?? '').replace(/\\/g, '/')
     if (!clean || !MD_EXT_RE.test(clean)) return reply.code(400).send({ error: '仅支持 Markdown 文档' })
-    const dir = columnDirOf(clean)
-    if (!dir) return reply.code(400).send({ error: '根目录文章不支持栏目发布' })
+    const rawDir = columnDirOf(clean)
+    if (!rawDir) return reply.code(400).send({ error: '根目录文章不支持栏目发布' })
+    const dir = cleanColumnDir(rawDir)
+    if (!dir) return reply.code(400).send({ error: '非法栏目目录' })
 
     try {
       const indexRel = columnIndexRelPath(dir)
+      const diskCfg = readStudioConfig(ctx.detect.info.vitepressDir).config
+      const columns = body.columns ?? diskCfg.columns
+      const plan = planColumnIndexWrites({
+        srcDirAbs: ctx.detect.srcDirAbs,
+        dir,
+        columns,
+        allowAppendWithoutMarker: true
+      })
+      const result = applyIndexWrites(plan.writes, {
+        hashes: body.indexBaseHashes,
+        legacyHash: body.indexBaseHash
+      })
+      if (!result.ok) return reply.code(result.status).send({ error: result.error })
+
+      const target = plan.writes.find((w) => w.kind === 'target')
+      return {
+        ok: true,
+        indexRel,
+        created: target?.created === true && target.changed,
+        hash: sha1(ctx.files.exists(indexRel) ? ctx.files.readFile(indexRel).content : ''),
+        indexWrites: result.writes,
+        skipped: summarizeIndexSkips(plan.skipped)
+      }
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+
+  // ---- 栏目同步（外部新增文章后，一次补齐栏目页列表与侧边栏） ----
+
+  app.post('/api/columns/sync/preview', async (req, reply) => {
+    const body = req.body as ColumnSyncPreviewRequest
+    const dir = cleanColumnDir(body?.dir)
+    if (!dir) return reply.code(400).send({ error: '缺少或非法的栏目目录' })
+
+    try {
+      const indexRel = columnIndexRelPath(dir)
+      const diskCfg = readStudioConfig(ctx.detect.info.vitepressDir).config
+      const columns = body.columns ?? diskCfg.columns
+      const { groups, articles, descendantArticles } = scanColumnIndexData(
+        ctx.detect.srcDirAbs,
+        dir,
+        columns
+      )
+      if (groups.length === 0) {
+        return reply.code(400).send({ error: '本栏目及子栏目都没有文章，无需同步' })
+      }
+      const indexBefore = ctx.files.exists(indexRel) ? ctx.files.readFile(indexRel).content : null
+      const hasListBlock =
+        indexBefore !== null && indexBefore.includes(LIST_START) && indexBefore.includes(LIST_END)
+      const autoList = columnAutoList(columns, dir)
+      // 同步是「外部新增文章后的补齐」，绝不向手写页面追加：没有标记时要求用户先加标记
+      const requiresMarker = autoList && indexBefore !== null && !hasListBlock
+      const plan = planColumnIndexWrites({
+        srcDirAbs: ctx.detect.srcDirAbs,
+        dir,
+        columns,
+        allowAppendWithoutMarker: false
+      })
+      const target = plan.writes.find((w) => w.kind === 'target')
+      const indexAfter = target?.after ?? indexBefore ?? ''
+      // 目标页必须先加标记时 apply 会被拒绝，父级写入也不应展示成「将写入」
+      const indexWrites = requiresMarker ? [] : summarizeIndexWrites(plan.writes, true)
+
+      // 优先使用客户端当前侧边栏（可能含未保存修改），否则退回磁盘配置
+      const sidebarConfig = normalizeSidebar(body.sidebar ?? diskCfg.themeConfig?.sidebar)
+      const prefix = resolveSidebarPrefix(sidebarConfig, dir)
+      const existing = sidebarConfig[prefix] ?? []
+      const generated = buildColumnSidebar(
+        prefix,
+        dir,
+        generateSidebar({
+          srcDirAbs: ctx.detect.srcDirAbs,
+          scopeDir: dir,
+          sortRule: 'filename'
+        }),
+        columns
+      )
+      const merged = mergeAddOnly(existing, generated, { dateOf: createDateResolver(ctx.detect.srcDirAbs) })
+      const addedCount = countNewLinks(existing, generated)
+
+      return {
+        dir,
+        indexRel,
+        indexCreate: indexBefore === null && target !== undefined,
+        indexBefore,
+        indexAfter,
+        hasListBlock,
+        requiresMarker,
+        autoList,
+        indexHash: target?.hash ?? (indexBefore === null ? null : sha1(indexBefore)),
+        indexWrites,
+        skipped: summarizeIndexSkips(plan.skipped),
+        articles: articles.map((a) => ({ title: a.title, url: '/' + a.route, dated: a.dated })),
+        descendantArticles,
+        groups: groups.map((g) => ({
+          dir: g.dir,
+          label: g.label ?? (g.dir === dir ? '本栏目' : g.dir),
+          articles: g.articles.map((a) => ({ title: a.title, url: '/' + a.route, dated: a.dated }))
+        })),
+        sidebar: { prefix, mergedItems: merged, addedCount },
+        unchanged: !requiresMarker && addedCount === 0 && indexWrites.length === 0
+      }
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+
+  app.post('/api/columns/sync/apply', async (req, reply) => {
+    const body = req.body as ColumnSyncApplyRequest
+    const dir = cleanColumnDir(body?.dir)
+    if (!dir) return reply.code(400).send({ error: '缺少或非法的栏目目录' })
+
+    try {
+      const indexRel = columnIndexRelPath(dir)
+      const diskCfg = readStudioConfig(ctx.detect.info.vitepressDir).config
+      const columns = body.columns ?? diskCfg.columns
+      const { groups } = scanColumnIndexData(ctx.detect.srcDirAbs, dir, columns)
+      if (groups.length === 0) {
+        return reply.code(400).send({ error: '本栏目及子栏目都没有文章，无需同步' })
+      }
       const exists = ctx.files.exists(indexRel)
-      const articles = scanColumnArticles(ctx.detect.srcDirAbs, dir)
       const indexBefore = exists ? ctx.files.readFile(indexRel).content : null
-      // 乐观锁：已存在的栏目页必须经过预览并携带基准 hash；预览后被外部修改则中止
-      if (exists && !body.indexBaseHash) {
-        return reply.code(409).send({ error: '缺少栏目页预览校验信息，请重新预览后发布' })
+      const autoList = columnAutoList(columns, dir)
+      // 已有内容但没有完整标记时绝不追加：父栏目往往已有手写列表，追加会产生重复
+      if (autoList && exists && !(indexBefore!.includes(LIST_START) && indexBefore!.includes(LIST_END))) {
+        return reply.code(409).send({
+          error: '栏目页已有内容但没有完整的 Studio 列表标记；请先在列表中插入开始/结束标记后再同步，避免重复追加'
+        })
       }
-      if (exists && sha1(indexBefore!) !== body.indexBaseHash) {
-        return reply.code(409).send({ error: '栏目页已被外部修改，请重新发布' })
+
+      const plan = planColumnIndexWrites({
+        srcDirAbs: ctx.detect.srcDirAbs,
+        dir,
+        columns,
+        allowAppendWithoutMarker: false
+      })
+      const result = applyIndexWrites(plan.writes, {
+        hashes: body.indexBaseHashes,
+        legacyHash: body.indexBaseHash
+      })
+      if (!result.ok) {
+        return reply.code(result.status).send({
+          error: result.error.replace('发布', '同步')
+        })
       }
-      const next = buildIndexContent(indexBefore, dir, articles)
-      const abs = ctx.files.resolveWritable(indexRel)
-      if (exists) ctx.backup.create([abs])
-      fs.mkdirSync(path.dirname(abs), { recursive: true })
-      fs.writeFileSync(abs, next, 'utf-8')
-      return { ok: true, indexRel, created: !exists, hash: sha1(next) }
+
+      const target = plan.writes.find((w) => w.kind === 'target')
+      const changed = result.writes.length > 0
+      return {
+        ok: true,
+        indexRel,
+        created: target?.created === true && target.changed,
+        changed,
+        hash: sha1(ctx.files.exists(indexRel) ? ctx.files.readFile(indexRel).content : ''),
+        indexWrites: result.writes,
+        skipped: summarizeIndexSkips(plan.skipped)
+      }
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message })
     }
@@ -1138,6 +1470,11 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   app.post('/api/build/start', async () => ctx.build.start())
   app.get('/api/build/status', async () => ctx.build.status())
 
+  /**
+   * 打包产物并作为**附件下载**（构建进度 / 部署配置两处「下载 zip」共用）。
+   * 服务端仍落一份到项目根：Studio 跑在本机，FTP 工具上传的就是这个文件，
+   * 路径用 x-zip-path 回传（encodeURIComponent 后是 ASCII，头值安全）。
+   */
   app.post('/api/build/zip', async (_req, reply) => {
     const st = ctx.build.status()
     if (st.running) return reply.code(400).send({ error: '构建进行中，请稍候' })
@@ -1146,7 +1483,13 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const zipPath = path.join(ctx.detect.info.root, `${path.basename(ctx.detect.info.root)}-dist.zip`)
     try {
       const result = zipDirectory(dist, zipPath)
-      return { ok: true, zipPath, files: result.files, bytes: result.bytes }
+      return reply
+        .header('content-type', 'application/zip')
+        .header('content-disposition', attachmentDisposition(path.basename(zipPath)))
+        .header('x-zip-path', encodeURIComponent(zipPath))
+        .header('x-zip-files', String(result.files))
+        .header('x-zip-bytes', String(result.zipBytes))
+        .send(fs.readFileSync(zipPath))
     } catch (e) {
       return reply.code(500).send({ error: `打包失败: ${(e as Error).message}` })
     }
@@ -1274,37 +1617,19 @@ function isValidConfig(c: unknown): c is StudioConfig {
     }
   }
 
-  // columns 形态校验：Record<string, { label: string }>
+  // columns 形态校验：Record<string, { label?: string; autoList?: boolean }>
   if (obj.columns !== undefined) {
     if (typeof obj.columns !== 'object' || obj.columns === null || Array.isArray(obj.columns)) return false
     for (const v of Object.values(obj.columns as Record<string, unknown>)) {
-      if (typeof v !== 'object' || v === null || typeof (v as { label?: unknown }).label !== 'string') return false
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+      const entry = v as { label?: unknown; autoList?: unknown }
+      if (entry.label !== undefined && typeof entry.label !== 'string') return false
+      if (entry.autoList !== undefined && typeof entry.autoList !== 'boolean') return false
     }
   }
 
-  // features 形态校验：仅 llms/seo/sitemap 三个子对象，字段为 boolean / string
-  if (obj.features !== undefined) {
-    if (typeof obj.features !== 'object' || obj.features === null || Array.isArray(obj.features)) return false
-    const fo = obj.features as Record<string, unknown>
-    if (!Object.keys(fo).every((k) => ['llms', 'seo', 'sitemap'].includes(k))) return false
-    const isBool = (v: unknown) => v === undefined || typeof v === 'boolean'
-    const isSub = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
-    if (fo.llms !== undefined) {
-      if (!isSub(fo.llms)) return false
-      const l = fo.llms as Record<string, unknown>
-      if (!isBool(l.enabled) || (l.intro !== undefined && typeof l.intro !== 'string')) return false
-    }
-    if (fo.seo !== undefined) {
-      if (!isSub(fo.seo)) return false
-      const s = fo.seo as Record<string, unknown>
-      if (!isBool(s.perPageMeta) || !isBool(s.autoDescription)) return false
-    }
-    if (fo.sitemap !== undefined) {
-      if (!isSub(fo.sitemap)) return false
-      const s = fo.sitemap as Record<string, unknown>
-      if (!isBool(s.enabled) || !isBool(s.lastmodFromFile)) return false
-    }
-  }
+  // features 形态校验（页面内容扩展 + 构建增强，见 studioConfig.ts）
+  if (obj.features !== undefined && !isValidFeatures(obj.features)) return false
 
   // theme 形态校验（独立函数，见 studioConfig.ts）
   if (obj.theme !== undefined && !isValidTheme(obj.theme)) return false

@@ -4,10 +4,10 @@
  * 原理：项目无自定义主题时（.vitepress/theme/ 不存在或仅含 Studio 生成文件），
  * Studio 按 studio.config.json 的 theme 字段生成主题文件全集：
  *   theme/index.mts（extends DefaultTheme）
- *   + theme/studio/{StudioLayout,HomeBlocks,StudioFooter,StudioAds}.vue
- *   + theme/studio/theme-data.mjs（config.theme 派生的纯数据）
+ *   + theme/studio/{StudioLayout,HomeBlocks,StudioPricing,StudioFooter,StudioAds}.vue
+ *   + theme/studio/theme-data.mjs（config.features 中页脚/区块/价格方案/广告派生的纯数据）
  *   + theme/studio/palette.css（buildPaletteCss 派生的色阶）
- *   + theme/studio/studio.css（区块/页脚静态样式）
+ *   + theme/studio/studio.css（区块/价格方案/页脚静态样式）
  *   + .vitepress/theme-user.ts（播种的用户扩展钩子，主题生成时创建、内容归用户所有，永不覆盖）
  * 所有生成文件首行带 THEME_MARKER；manifest 记录在 .vitepress/.studio/theme-manifest.json，
  * 同步幂等、删除前校验标记、目录清空后 rmdir ——
@@ -83,6 +83,60 @@ export function findThemeEntry(vitepressDir: string): string | null {
   return null
 }
 
+/**
+ * Vite 默认 resolve.extensions 的主题入口解析顺序（mjs > js > mts > ts）。
+ * 融合模式必须生成一个排在这之前、且未被用户占用的入口才能遮蔽用户入口。
+ */
+const VITE_THEME_ORDER = ['mjs', 'js', 'mts', 'ts'] as const
+
+/** 找到用户自有的最高优先级主题入口（跳过 Studio 生成的入口） */
+function findUserThemeEntry(vitepressDir: string): { ext: string; abs: string } | null {
+  for (const ext of VITE_THEME_ORDER) {
+    const p = path.join(themeDirOf(vitepressDir), `index.${ext}`)
+    if (fs.existsSync(p) && !isStudioThemeFile(p)) return { ext, abs: p }
+  }
+  return null
+}
+
+/** 找到已存在的 Studio 生成入口 */
+function findStudioThemeEntry(vitepressDir: string): { ext: string; abs: string } | null {
+  for (const ext of VITE_THEME_ORDER) {
+    const p = path.join(themeDirOf(vitepressDir), `index.${ext}`)
+    if (fs.existsSync(p) && isStudioThemeFile(p)) return { ext, abs: p }
+  }
+  return null
+}
+
+/**
+ * 选一个能压过用户入口的扩展名：优先复用已在用户入口之前的 Studio 入口
+ * （保证多次 sync 幂等），否则选一个未被用户占用的更高优先级扩展名。
+ * 无法遮蔽（用户入口已是 index.mjs）返回 null。
+ */
+function pickComposeExt(vitepressDir: string, userExt: string | null): string | null {
+  if (userExt === null) return findStudioThemeEntry(vitepressDir)?.ext ?? 'mts'
+  const idx = VITE_THEME_ORDER.indexOf(userExt as (typeof VITE_THEME_ORDER)[number])
+  if (idx < 0) return null
+  const studio = findStudioThemeEntry(vitepressDir)
+  if (studio) {
+    const si = VITE_THEME_ORDER.indexOf(studio.ext as (typeof VITE_THEME_ORDER)[number])
+    if (si >= 0 && si < idx) return studio.ext
+  }
+  for (let i = idx - 1; i >= 0; i--) {
+    const ext = VITE_THEME_ORDER[i]
+    const p = path.join(themeDirOf(vitepressDir), `index.${ext}`)
+    if (!fs.existsSync(p) || isStudioThemeFile(p)) return ext
+  }
+  return null
+}
+
+/** custom 态是否可启用融合模式（存在可被优先级更高的入口遮蔽的用户主题入口） */
+export function canComposeTheme(vitepressDir: string): boolean {
+  const userEntry = findUserThemeEntry(vitepressDir)
+  // 没有用户入口但已有 Studio 入口：可以直接重建（用于用户加了自有文件转 custom 的边角状态）
+  if (!userEntry) return findStudioThemeEntry(vitepressDir) !== null
+  return pickComposeExt(vitepressDir, userEntry.ext) !== null
+}
+
 /** 递归列出 theme/ 下全部文件（绝对路径） */
 function walkThemeDir(dir: string): string[] {
   const out: string[] = []
@@ -143,6 +197,7 @@ const STUDIO_LAYOUT_VUE = (
 import DefaultTheme from 'vitepress/theme'
 import { useData } from 'vitepress'
 import HomeBlocks from './HomeBlocks.vue'
+import StudioPricing from './StudioPricing.vue'
 import StudioFooter from './StudioFooter.vue'
 import StudioAds from './StudioAds.vue'
 import themeData from './theme-data.mjs'
@@ -155,6 +210,7 @@ const { frontmatter } = useData()
   <Layout>
     <template #home-features-after>
       <HomeBlocks :blocks="themeData.homeBlocks" />
+      <StudioPricing v-if="themeData.pricing" :pricing="themeData.pricing" />
     </template>
     <!-- 自定义广告位在原生 Carbon Ads 卡片之前（VPDocAside 的 #aside-ads-before 插槽） -->
     <template #aside-ads-before>
@@ -178,6 +234,13 @@ function isExternal(link?: string): boolean {
   return !!link && /^https?:\\/\\//i.test(link)
 }
 
+// 卡片图标：图片路径渲染为 img，其余按 Emoji / 文本渲染
+function isImageIcon(icon?: string): boolean {
+  if (!icon) return false
+  if (/^(https?:\\/\\/|data:)/i.test(icon)) return true
+  return icon.startsWith('/') && /\\.(png|jpe?g|gif|svg|webp|avif)(\\?.*)?$/i.test(icon)
+}
+
 // 卡片列数跟随条目数（与官方 features 的 grid-2/3/4 行为一致）
 function gridCols(items: any[] | undefined): number {
   const n = Array.isArray(items) ? items.length : 1
@@ -195,40 +258,46 @@ function padIndex(i: number): string {
    <div class="studio-home-blocks-inner">
     <section v-for="(b, i) in blocks" :key="i" class="studio-block" :class="'studio-block--' + b.type">
       <div v-if="b.type === 'cta'" class="studio-cta">
-        <h2 class="studio-cta-title">{{ b.title }}</h2>
-        <p v-if="b.description" class="studio-cta-desc">{{ b.description }}</p>
-        <div class="studio-cta-actions">
-          <a
-            v-if="b.primaryText && b.primaryLink"
-            class="studio-cta-btn studio-cta-btn--brand"
-            :href="b.primaryLink"
-            :target="isExternal(b.primaryLink) ? '_blank' : undefined"
-          >{{ b.primaryText }}</a>
-          <a
-            v-if="b.secondaryText && b.secondaryLink"
-            class="studio-cta-btn"
-            :href="b.secondaryLink"
-            :target="isExternal(b.secondaryLink) ? '_blank' : undefined"
-          >{{ b.secondaryText }}</a>
+        <div class="studio-cta-content">
+          <h2 class="studio-cta-title">{{ b.title }}</h2>
+          <p v-if="b.description" class="studio-cta-desc">{{ b.description }}</p>
+          <div v-if="(b.primaryText && b.primaryLink) || (b.secondaryText && b.secondaryLink)" class="studio-cta-actions">
+            <a
+              v-if="b.primaryText && b.primaryLink"
+              class="studio-cta-btn studio-cta-btn--brand"
+              :href="b.primaryLink"
+              :target="isExternal(b.primaryLink) ? '_blank' : undefined"
+            ><span>{{ b.primaryText }}</span></a>
+            <a
+              v-if="b.secondaryText && b.secondaryLink"
+              class="studio-cta-btn"
+              :href="b.secondaryLink"
+              :target="isExternal(b.secondaryLink) ? '_blank' : undefined"
+            >{{ b.secondaryText }}</a>
+          </div>
         </div>
       </div>
       <div v-else-if="b.type === 'cards'" class="studio-cards">
         <h2 v-if="b.title" class="studio-block-title">{{ b.title }}</h2>
         <div class="studio-cards-grid" :class="'studio-cards-grid--' + gridCols(b.items)">
-          <a
+          <component
+            :is="c.link ? 'a' : 'div'"
             v-for="(c, ci) in b.items || []"
             :key="ci"
             class="studio-card"
-            :href="c.link || 'javascript:;'"
+            :href="c.link || undefined"
             :target="isExternal(c.link) ? '_blank' : undefined"
           >
-            <span v-if="c.icon" class="studio-card-icon"><img :src="c.icon" alt="" /></span>
+            <span v-if="c.icon" class="studio-card-icon">
+              <img v-if="isImageIcon(c.icon)" :src="c.icon" alt="" />
+              <span v-else class="studio-card-emoji">{{ c.icon }}</span>
+            </span>
             <span class="studio-card-body">
               <span class="studio-card-index">{{ padIndex(ci) }}</span>
               <h3 class="studio-card-title">{{ c.title }}</h3>
               <p v-if="c.details" class="studio-card-details">{{ c.details }}</p>
             </span>
-          </a>
+          </component>
         </div>
       </div>
       <div v-else-if="b.type === 'gallery'" class="studio-gallery">
@@ -244,12 +313,86 @@ function padIndex(i: number): string {
           >
             <img :src="g.image" :alt="g.alt || ''" loading="lazy" />
             <span v-if="g.alt" class="studio-gallery-caption">{{ g.alt }}</span>
+            <span v-if="g.link" class="studio-gallery-arrow" aria-hidden="true">→</span>
           </component>
         </div>
       </div>
     </section>
    </div>
   </div>
+</template>
+`
+)
+
+const STUDIO_PRICING_VUE = (
+  `${comment('.vue')}
+<script setup lang="ts">
+defineProps<{ pricing: any }>()
+
+function isExternal(link?: string): boolean {
+  return !!link && /^https?:\\/\\//i.test(link)
+}
+
+// 套餐图标：图片路径渲染为 img，其余按 Emoji / 文本渲染
+function isImageIcon(icon?: string): boolean {
+  if (!icon) return false
+  if (/^(https?:\\/\\/|data:)/i.test(icon)) return true
+  return icon.startsWith('/') && /\\.(png|jpe?g|gif|svg|webp|avif)(\\?.*)?$/i.test(icon)
+}
+</script>
+
+<template>
+  <section v-if="pricing && pricing.plans && pricing.plans.length" class="studio-pricing">
+    <div class="studio-pricing-inner">
+      <header v-if="pricing.title || pricing.description" class="studio-pricing-head">
+        <h2 v-if="pricing.title" class="studio-pricing-title">{{ pricing.title }}</h2>
+        <p v-if="pricing.description" class="studio-pricing-desc">{{ pricing.description }}</p>
+      </header>
+      <div class="studio-pricing-grid">
+        <article
+          v-for="(plan, pi) in pricing.plans"
+          :key="pi"
+          class="studio-plan"
+          :class="{ 'studio-plan--recommended': plan.recommended }"
+        >
+          <span v-if="plan.recommended" class="studio-plan-badge">{{ plan.recommendedText || '推荐' }}</span>
+          <div class="studio-plan-head">
+            <span v-if="plan.icon" class="studio-plan-icon">
+              <img v-if="isImageIcon(plan.icon)" :src="plan.icon" alt="" />
+              <span v-else>{{ plan.icon }}</span>
+            </span>
+            <h3 class="studio-plan-name">{{ plan.name }}</h3>
+          </div>
+          <p v-if="plan.description" class="studio-plan-desc">{{ plan.description }}</p>
+          <div v-if="plan.price" class="studio-plan-price">
+            <span class="studio-plan-amount">{{ plan.price }}</span>
+            <span v-if="plan.priceSuffix" class="studio-plan-suffix">{{ plan.priceSuffix }}</span>
+          </div>
+          <p v-if="plan.note" class="studio-plan-note">{{ plan.note }}</p>
+          <component
+            :is="plan.buttonLink ? 'a' : 'span'"
+            v-if="plan.buttonText"
+            class="studio-plan-action"
+            :href="plan.buttonLink || undefined"
+            :target="isExternal(plan.buttonLink) ? '_blank' : undefined"
+            :rel="isExternal(plan.buttonLink) ? 'noopener noreferrer' : undefined"
+          >{{ plan.buttonText }}</component>
+          <div class="studio-plan-divider" />
+          <ul v-if="plan.features && plan.features.length" class="studio-plan-features">
+            <li
+              v-for="(item, fi) in plan.features"
+              :key="fi"
+              class="studio-plan-feature"
+              :class="{ excluded: item.included === false }"
+            >
+              <span class="studio-plan-feature-mark" aria-hidden="true">{{ item.included === false ? '−' : '✓' }}</span>
+              <span>{{ item.text }}</span>
+            </li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
 </template>
 `
 )
@@ -341,12 +484,15 @@ function isExternal(link?: string): boolean {
       <img v-if="logoSrc" class="studio-footer-logo" :src="logoSrc" alt="" />
       <div class="studio-footer-info">
         <p v-if="footer.links && footer.links.length" class="studio-footer-links">
-          <a
-            v-for="(l, i) in footer.links"
-            :key="i"
-            :href="l.link"
-            :target="l.target || (isExternal(l.link) ? '_blank' : undefined)"
-          >{{ l.text }}</a>
+          <template v-for="(l, i) in footer.links" :key="i">
+            <!-- 有链接才做成 a；只填文字时用 span，绝不渲染 href="undefined" 的空链接 -->
+            <a
+              v-if="l.link"
+              :href="l.link"
+              :target="l.target || (isExternal(l.link) ? '_blank' : undefined)"
+            >{{ l.text }}</a>
+            <span v-else class="studio-footer-link-text">{{ l.text }}</span>
+          </template>
         </p>
         <p v-if="copyrightText" class="studio-footer-copyright">{{ copyrightText }}</p>
         <p v-if="footer.icp || footer.policeCode" class="studio-footer-beian">
@@ -378,14 +524,27 @@ const STUDIO_CSS = (
 @media (min-width: 960px) { .studio-home-blocks { padding: 0 64px; } }
 .studio-home-blocks-inner { max-width: 1152px; margin: 0 auto; }
 .studio-block { margin-top: 56px; }
-@media (min-width: 768px) { .studio-block { margin-top: 64px; } }
+@media (min-width: 768px) { .studio-block { margin-top: 72px; } }
+
+/* 区块标题：左侧品牌短竖线，建立与正文的层级差 */
 .studio-block-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   font-size: 22px;
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.01em;
   margin: 0 0 24px;
   color: var(--vp-c-text-1);
+}
+.studio-block-title::before {
+  content: "";
+  flex-shrink: 0;
+  width: 4px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--vp-c-brand-1);
 }
 
 /* CTA 横幅：纯色底 + 克制的立体感，按钮对齐官方 VPButton 的两级层次 */
@@ -396,33 +555,47 @@ const STUDIO_CSS = (
   border: 1px solid var(--vp-c-divider);
   border-radius: 12px;
   background: var(--vp-c-bg-soft);
-  padding: 52px 24px 48px;
+  padding: 56px 24px 52px;
   text-align: center;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
-@media (min-width: 640px) { .studio-cta { padding: 68px 48px 64px; } }
+@media (min-width: 640px) { .studio-cta { padding: 72px 56px 68px; } }
 .studio-cta-title {
-  font-size: 26px;
+  font-size: 27px;
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: -0.02em;
-  margin: 0 0 12px;
+  margin: 0 0 14px;
   color: var(--vp-c-text-1);
+  text-wrap: balance;
 }
-@media (min-width: 640px) { .studio-cta-title { font-size: 32px; } }
+@media (min-width: 640px) { .studio-cta-title { font-size: 34px; } }
 .studio-cta-desc {
   font-size: 16px;
   line-height: 1.7;
   color: var(--vp-c-text-2);
-  margin: 0 auto 28px;
+  margin: 0 auto 30px;
   max-width: 620px;
+  text-wrap: pretty;
 }
 .studio-cta-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+/* 顶部品牌柔光：只做氛围，不铺满整块彩色渐变大底 */
+.studio-cta::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -55% 15% auto;
+  height: 300px;
+  background: radial-gradient(closest-side, var(--vp-c-brand-soft), transparent);
+  opacity: 0.85;
+  pointer-events: none;
+}
 .studio-cta-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 132px;
-  padding: 9px 22px;
+  min-width: 136px;
+  padding: 10px 24px;
   border-radius: 8px;
   font-size: 14px;
   font-weight: 600;
@@ -437,18 +610,26 @@ const STUDIO_CSS = (
   transform: translateY(-2px);
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-brand-1);
-  box-shadow: 0 8px 20px -12px var(--vp-c-shadow-1, rgba(0, 0, 0, 0.25));
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.35);
 }
 .studio-cta-btn--brand {
   border-color: var(--vp-c-brand-1);
   background-color: var(--vp-c-brand-1);
   color: var(--vp-c-bg);
+  box-shadow: 0 12px 26px -14px var(--vp-c-brand-1);
+}
+.studio-cta-btn--brand::after {
+  content: "→";
+  margin-left: 8px;
+  font-weight: 400;
+  transition: transform 0.2s;
 }
 .studio-cta-btn--brand:hover {
   background-color: var(--vp-c-brand-2);
   border-color: var(--vp-c-brand-2);
   color: var(--vp-c-bg);
 }
+.studio-cta-btn--brand:hover::after { transform: translateX(3px); }
 .studio-cta-btn:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
 
 /* 卡片组：列数跟随条目数（2/3/4），与官方 features 同一断点节奏 */
@@ -463,6 +644,7 @@ const STUDIO_CSS = (
   .studio-cards-grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .studio-card {
+  position: relative;
   display: flex;
   flex-direction: row;
   align-items: flex-start;
@@ -476,31 +658,49 @@ const STUDIO_CSS = (
   transition: transform 0.25s, border-color 0.25s, background-color 0.25s, box-shadow 0.25s;
 }
 .studio-card:hover {
-  transform: translateY(-3px);
+  transform: translateY(-4px);
   border-color: var(--vp-c-brand-1);
   background: var(--vp-c-bg-soft);
-  box-shadow: 0 12px 28px -16px var(--vp-c-shadow-1, rgba(0, 0, 0, 0.25));
+  box-shadow: 0 18px 40px -26px rgba(0, 0, 0, 0.45);
 }
 .studio-card-icon {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   border-radius: 12px;
   background: var(--vp-c-brand-soft);
   overflow: hidden;
+  transition: transform 0.25s;
 }
-.studio-card-icon img { width: 24px; height: 24px; object-fit: contain; }
+.studio-card:hover .studio-card-icon { transform: scale(1.06); }
+.studio-card-icon img { width: 26px; height: 26px; object-fit: contain; }
+.studio-card-emoji {
+  font-size: 26px;
+  line-height: 1;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
 .studio-card-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .studio-card-index {
-  font-size: 13px;
-  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
   line-height: 1.4;
-  letter-spacing: 0.04em;
-  color: var(--vp-c-text-3);
-  margin-bottom: 4px;
+  letter-spacing: 0.08em;
+  color: var(--vp-c-brand-1);
+  margin-bottom: 6px;
+}
+.studio-card-index::after {
+  content: "";
+  width: 18px;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.35;
 }
 .studio-card-title {
   font-size: 16px;
@@ -517,7 +717,7 @@ const STUDIO_CSS = (
 }
 .studio-card:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
 
-/* 图片墙：2/3/4 列响应式，悬停轻微放大 + 可选说明浮层 */
+/* 图片墙：2/3/4 列响应式；说明常显（触屏无 hover 也看得到）+ 悬停轻微放大 */
 .studio-gallery-grid { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (min-width: 640px) { .studio-gallery-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (min-width: 960px) { .studio-gallery-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -531,9 +731,9 @@ const STUDIO_CSS = (
   transition: transform 0.25s, border-color 0.25s, box-shadow 0.25s;
 }
 .studio-gallery-item:hover {
-  transform: translateY(-3px);
+  transform: translateY(-4px);
   border-color: var(--vp-c-brand-1);
-  box-shadow: 0 12px 28px -16px var(--vp-c-shadow-1, rgba(0, 0, 0, 0.25));
+  box-shadow: 0 18px 40px -26px rgba(0, 0, 0, 0.45);
 }
 .studio-gallery-item img {
   display: block;
@@ -546,20 +746,214 @@ const STUDIO_CSS = (
 .studio-gallery-caption {
   position: absolute;
   inset: auto 0 0;
-  padding: 28px 14px 12px;
+  padding: 32px 14px 12px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.4;
   color: #fff;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.6));
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.58));
+  transition: background-color 0.25s;
+}
+.studio-gallery-item:hover .studio-gallery-caption { background: linear-gradient(transparent, rgba(0, 0, 0, 0.72)); }
+/* 带链接的图片在悬停时浮出跳转角标 */
+.studio-gallery-arrow {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
+  color: #1f2328;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(-4px) scale(0.9);
   transition: opacity 0.25s, transform 0.25s;
 }
-.studio-gallery-item:hover .studio-gallery-caption { opacity: 1; transform: translateY(0); }
+.studio-gallery-item:hover .studio-gallery-arrow { opacity: 1; transform: none; }
 @media (prefers-reduced-motion: reduce) {
-  .studio-cta-btn, .studio-card,
-  .studio-gallery-item, .studio-gallery-item img, .studio-gallery-caption { transition: none; }
+  .studio-cta-btn, .studio-card, .studio-card-icon,
+  .studio-gallery-item, .studio-gallery-item img, .studio-gallery-caption, .studio-gallery-arrow { transition: none; }
+}
+
+/* ---------- Studio 价格方案 ---------- */
+/* 与首页区块/官方 hero 共用同一内容列：外层 24/48/64，内层 1152 */
+.studio-pricing { padding: 0 24px; margin-top: 56px; }
+@media (min-width: 640px) { .studio-pricing { padding: 0 48px; } }
+@media (min-width: 960px) { .studio-pricing { padding: 0 64px; } }
+@media (min-width: 768px) { .studio-pricing { margin-top: 72px; } }
+.studio-pricing-inner { max-width: 1152px; margin: 0 auto; }
+.studio-pricing-head { max-width: 760px; margin: 0 auto 40px; text-align: center; }
+.studio-pricing-title {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  margin: 0 0 14px;
+  color: var(--vp-c-text-1);
+  text-wrap: balance;
+}
+@media (min-width: 640px) { .studio-pricing-title { font-size: 36px; } }
+.studio-pricing-desc {
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--vp-c-text-2);
+  margin: 0;
+  text-wrap: pretty;
+}
+.studio-pricing-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  align-items: stretch;
+}
+.studio-plan {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 26px 22px 24px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg);
+  transition: transform 0.25s, border-color 0.25s, box-shadow 0.25s;
+}
+.studio-plan:hover {
+  transform: translateY(-4px);
+  border-color: var(--vp-c-brand-1);
+  box-shadow: 0 18px 40px -26px rgba(0, 0, 0, 0.45);
+}
+.studio-plan--recommended {
+  border-color: var(--vp-c-brand-1);
+  box-shadow: 0 18px 44px -28px var(--vp-c-brand-1);
+}
+.studio-plan-badge {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--vp-c-brand-1);
+  color: var(--vp-c-bg);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.studio-plan-head { display: flex; align-items: center; gap: 8px; min-height: 26px; min-width: 0; }
+.studio-plan--recommended .studio-plan-head { padding-right: 56px; }
+.studio-plan-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  font-size: 19px;
+  line-height: 1;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.studio-plan-icon img { width: 22px; height: 22px; object-fit: contain; }
+.studio-plan-name {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0;
+  color: var(--vp-c-text-1);
+}
+.studio-plan-desc {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+  margin: 8px 0 0;
+}
+.studio-plan-price { display: flex; align-items: baseline; gap: 5px; margin: 22px 0 6px; }
+.studio-plan-amount {
+  font-size: 38px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--vp-c-text-1);
+}
+.studio-plan-suffix { font-size: 14px; color: var(--vp-c-text-3); }
+.studio-plan-note {
+  min-height: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--vp-c-text-3);
+  margin: 0 0 18px;
+}
+.studio-plan--recommended .studio-plan-note { color: var(--vp-c-brand-1); }
+.studio-plan-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 16px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: var(--vp-c-bg);
+  color: var(--vp-c-text-1);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 24px;
+  text-decoration: none;
+  transition: border-color 0.2s, background-color 0.2s, color 0.2s, transform 0.2s;
+}
+a.studio-plan-action:hover {
+  transform: translateY(-1px);
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-brand-1);
+}
+a.studio-plan-action:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
+.studio-plan--recommended .studio-plan-action {
+  border-color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-1);
+  color: var(--vp-c-bg);
+}
+.studio-plan--recommended a.studio-plan-action:hover {
+  border-color: var(--vp-c-brand-2);
+  background: var(--vp-c-brand-2);
+  color: var(--vp-c-bg);
+}
+.studio-plan-divider { height: 1px; margin: 20px 0 18px; background: var(--vp-c-divider); }
+.studio-plan-features { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.studio-plan-feature {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--vp-c-text-2);
+}
+.studio-plan-feature-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--vp-c-brand-1);
+  color: var(--vp-c-bg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.studio-plan-feature.excluded { color: var(--vp-c-text-3); }
+.studio-plan-feature.excluded .studio-plan-feature-mark {
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+  color: var(--vp-c-text-3);
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-plan, .studio-plan-action { transition: none; }
 }
 
 /* ---------- Studio 富页脚 ---------- */
@@ -594,7 +988,9 @@ const STUDIO_CSS = (
   text-align: right;
 }
 .studio-footer-links { display: flex; flex-wrap: wrap; gap: 18px; margin: 0 0 4px; font-size: 13px; justify-content: flex-end; }
-.studio-footer-links a { color: var(--vp-c-text-2); text-decoration: none; transition: color 0.25s; }
+.studio-footer-links a,
+.studio-footer-link-text { color: var(--vp-c-text-2); text-decoration: none; }
+.studio-footer-links a { transition: color 0.25s; }
 .studio-footer-links a:hover { color: var(--vp-c-brand-1); }
 .studio-footer-copyright,
 .studio-footer-beian { font-size: 13px; color: var(--vp-c-text-3); margin: 0; line-height: 1.6; }
@@ -710,39 +1106,121 @@ function buildEntryContent(paletteExists: boolean, needLayout: boolean): string 
   return lines.join('\n') + '\n'
 }
 
+/**
+ * 融合模式入口：生成一个优先级高于用户入口的 index.<ext>，在保留用户主题的
+ * enhanceApp / setup / 样式 / 全局组件的前提下，把 Layout 换成 Studio 布局。
+ * - base 为 null（入口本身就是 Studio 文件 / 无用户入口）时以 DefaultTheme 为基。
+ * - 不需要首页区块/价格方案/页脚/广告时不覆盖 Layout（只引入 palette，用户布局照常）。
+ */
+function buildComposeEntryContent(
+  base: { spec: string; name: string } | null,
+  paletteExists: boolean,
+  needLayout: boolean
+): string {
+  const baseImport = base
+    ? `import ${base.name} from '${base.spec}'`
+    : "import DefaultTheme from 'vitepress/theme'"
+  const baseName = base ? base.name : 'DefaultTheme'
+  const lines = [
+    comment('.mts'),
+    baseImport,
+    "import type { EnhanceAppContext } from 'vitepress'",
+    ...(needLayout ? ["import './studio/studio.css'"] : []),
+    ...(paletteExists ? ["import './studio/palette.css'"] : []),
+    ...(needLayout ? ["import StudioLayout from './studio/StudioLayout.vue'"] : []),
+    '',
+    '// 用户扩展钩子：.vitepress/theme-user.{ts,mts,js,mjs} 存在时自动加载其 enhanceApp（全局注册文档组件等）。',
+    `const userModules = import.meta.glob('${USER_EXT_GLOB}', { eager: true })`,
+    '',
+    'export default {',
+    `  ...${baseName},`,
+    `  extends: ${baseName},`,
+    ...(needLayout ? ['  Layout: StudioLayout,'] : []),
+    '  async enhanceApp(ctx: EnhanceAppContext) {',
+    '    for (const mod of Object.values(userModules)) {',
+    '      const m = mod as {',
+    '        enhanceApp?: (c: EnhanceAppContext) => void | Promise<void>',
+    '        default?: { enhanceApp?: (c: EnhanceAppContext) => void | Promise<void> }',
+    '      }',
+    '      const fn = m.enhanceApp ?? m.default?.enhanceApp',
+    "      if (typeof fn === 'function') await fn(ctx)",
+    '    }',
+    '  }',
+    '}'
+  ]
+  return lines.join('\n') + '\n'
+}
+
+/** 价格方案是否存在可渲染内容（空套餐不算，避免生成空区块/空布局） */
+function pricingHasContent(config: StudioConfig): boolean {
+  const p = config.features?.pricing
+  return !!p?.enabled && Array.isArray(p.plans) &&
+    p.plans.some((plan) => !!plan && (!!plan.name || !!plan.price || (plan.features?.length ?? 0) > 0))
+}
+
 function buildThemeDataContent(config: StudioConfig): string {
-  const theme = config.theme ?? {}
-  const footer = theme.footer?.enabled
+  const f = config.features ?? {}
+  const footer = f.footer?.enabled
     ? {
         enabled: true,
-        logo: theme.footer.logo,
-        copyright: theme.footer.copyright,
-        icp: theme.footer.icp,
-        policeCode: theme.footer.policeCode,
-        links: theme.footer.links?.filter((l) => l && l.text && l.link)
+        logo: f.footer.logo,
+        copyright: f.footer.copyright,
+        icp: f.footer.icp,
+        policeCode: f.footer.policeCode,
+        // 只要求有展示文字：链接留空时页脚渲染为纯文本（不能整条丢掉）
+        links: f.footer.links
+          ?.filter((l) => l && l.text)
+          .map((l) => ({ text: l.text, link: l.link || '', target: l.target }))
       }
     : null
-  const homeBlocks = Array.isArray(theme.homeBlocks)
-    ? theme.homeBlocks.filter((b) => b && (b.type === 'cta' || b.type === 'cards' || b.type === 'gallery'))
+  const homeBlocks = Array.isArray(f.homeBlocks)
+    ? f.homeBlocks.filter((b) => b && (b.type === 'cta' || b.type === 'cards' || b.type === 'gallery'))
     : []
+  // 价格方案：过滤空套餐与空权益项，无有效套餐时整体不渲染
+  const pricingPlans = f.pricing?.enabled && Array.isArray(f.pricing.plans)
+    ? f.pricing.plans
+        .filter((p) => p && (p.name || p.price || (p.features?.length ?? 0) > 0))
+        .map((p) => ({
+          name: p.name || '',
+          icon: p.icon || '',
+          description: p.description || '',
+          price: p.price || '',
+          priceSuffix: p.priceSuffix || '',
+          note: p.note || '',
+          buttonText: p.buttonText || '',
+          buttonLink: p.buttonLink || '',
+          recommended: p.recommended === true,
+          recommendedText: p.recommendedText || '',
+          features: Array.isArray(p.features)
+            ? p.features.filter((item) => item && item.text).map((item) => ({
+                text: item.text,
+                included: item.included !== false
+              }))
+            : []
+        }))
+    : []
+  const pricing = pricingPlans.length
+    ? { title: f.pricing?.title || '', description: f.pricing?.description || '', plans: pricingPlans }
+    : null
   // 自定义广告：只保留图片与链接两个字段，条目须至少有一项可展示内容（防御性过滤）
-  const ads = theme.ads?.enabled && Array.isArray(theme.ads.items)
-    ? theme.ads.items
+  const ads = f.ads?.enabled && Array.isArray(f.ads.items)
+    ? f.ads.items
         .filter((it) => it && (it.image || it.link))
         .map((it) => ({ image: it.image || '', title: it.title || '', description: '', link: it.link || '' }))
     : []
-  const data = { footer, homeBlocks, ads }
+  const data = { footer, homeBlocks, pricing, ads }
   return `${comment('.mjs')}\nexport default ${JSON.stringify(data, null, 2)}\n`
 }
 
-/** theme 字段是否有任何需要生效的内容 */
+/** features 中「生成态主题文件需承载」的内容（页脚/区块/价格方案/广告）是否存在 */
 function hasThemeContent(config: StudioConfig): boolean {
   const theme = config.theme
-  if (!theme) return false
-  if (effectiveBrand(theme)) return true
-  if (theme.footer?.enabled) return true
-  if (Array.isArray(theme.homeBlocks) && theme.homeBlocks.length > 0) return true
-  if (theme.ads?.enabled && Array.isArray(theme.ads.items) && theme.ads.items.length > 0) return true
+  const f = config.features
+  if (theme && effectiveBrand(theme)) return true
+  if (f?.footer?.enabled) return true
+  if (Array.isArray(f?.homeBlocks) && f!.homeBlocks!.length > 0) return true
+  if (pricingHasContent(config)) return true
+  if (f?.ads?.enabled && Array.isArray(f.ads.items) && f.ads.items.length > 0) return true
   return false
 }
 
@@ -752,17 +1230,56 @@ function hasThemeContent(config: StudioConfig): boolean {
  */
 export function planThemeFiles(vitepressDir: string, config: StudioConfig): ThemePlan {
   const state = detectThemeState(vitepressDir)
-  const palette = buildPaletteCss(config.theme)
+  const footerEnabled = !!config.features?.footer?.enabled
+  const blockCount = Array.isArray(config.features?.homeBlocks) ? config.features!.homeBlocks!.length : 0
+  const pricingEnabled = pricingHasContent(config)
+  const adsEnabled = !!config.features?.ads?.enabled && Array.isArray(config.features?.ads?.items) && config.features.ads.items.length > 0
   const themeActive = hasThemeContent(config)
-  const footerEnabled = !!config.theme?.footer?.enabled
-  const blockCount = Array.isArray(config.theme?.homeBlocks) ? config.theme!.homeBlocks!.length : 0
-  const adsEnabled = !!config.theme?.ads?.enabled && Array.isArray(config.theme?.ads?.items) && config.theme.ads.items.length > 0
-  const needLayout = footerEnabled || blockCount > 0 || adsEnabled
+  const needLayout = footerEnabled || blockCount > 0 || pricingEnabled || adsEnabled
+  // 只有确实会生成本地布局时才隐藏原生页脚：custom 未融合时只注入配色，不能把用户页脚隐藏掉
+  const layoutWillRender = state !== 'custom' || (config.theme?.compose === true && themeActive)
+  const palette = buildPaletteCss(config.theme, { hideNativeFooter: footerEnabled && layoutWillRender })
+
+  const addLayoutFiles = (files: Map<string, string>): void => {
+    files.set('theme/studio/studio.css', STUDIO_CSS)
+    files.set('theme/studio/theme-data.mjs', buildThemeDataContent(config))
+    files.set('theme/studio/StudioLayout.vue', STUDIO_LAYOUT_VUE)
+    files.set('theme/studio/HomeBlocks.vue', HOME_BLOCKS_VUE)
+    files.set('theme/studio/StudioPricing.vue', STUDIO_PRICING_VUE)
+    files.set('theme/studio/StudioFooter.vue', STUDIO_FOOTER_VUE)
+    files.set('theme/studio/StudioAds.vue', STUDIO_ADS_VUE)
+  }
 
   if (state === 'custom') {
+    // 融合模式：用户入口被优先级更高的 Studio 入口遮蔽，但入口内部 extends 用户主题，
+    // enhanceApp / setup / 样式 / 全局组件全部保留。只有需要区块/页脚/广告时才换 Layout。
+    if (config.theme?.compose === true && themeActive) {
+      // 必须跳过 Studio 自己生成的入口，否则第二次保存会把自己的入口当成用户入口，
+      // 丢掉 extends 用户主题的基座（组件/样式全失效）。
+      const userEntry = findUserThemeEntry(vitepressDir)
+      const entryExt = pickComposeExt(vitepressDir, userEntry?.ext ?? null)
+      const base: { spec: string; name: string } | null = userEntry
+        ? { spec: `./index.${userEntry.ext}`, name: 'userTheme' }
+        : null
+      if (entryExt) {
+        const files = new Map<string, string>()
+        const paletteExists = palette !== ''
+        files.set(`theme/index.${entryExt}`, buildComposeEntryContent(base, paletteExists, needLayout))
+        // 播种用户扩展钩子（仅缺失时写入；已有则不进 plan，用户内容绝不被触碰）
+        if (!findUserExt(vitepressDir)) files.set('theme-user.ts', buildUserExtSeed())
+        if (paletteExists) files.set('theme/studio/palette.css', `${comment('.css')}\n${palette}`)
+        if (needLayout) addLayoutFiles(files)
+        return { files, injectCss: null }
+      }
+      return {
+        files: new Map(),
+        injectCss: themeActive && palette ? palette : null,
+        skipped: '无法生成融合入口：主题入口已占用最高优先级扩展名（index.mjs），请手动调整入口扩展名后再试'
+      }
+    }
     // 用户自有主题：不碰任何文件，只产出注入用 palette
     let skipped: string | undefined
-    if (needLayout) skipped = '项目已有自定义主题（.vitepress/theme/），富页脚、首页区块与广告位不可用，仅配色注入生效'
+    if (needLayout) skipped = '项目已有自定义主题（.vitepress/theme/），富页脚、首页区块、价格方案与广告位不可用，仅配色注入生效'
     return { files: new Map(), injectCss: themeActive && palette ? palette : null, skipped }
   }
 
@@ -773,14 +1290,7 @@ export function planThemeFiles(vitepressDir: string, config: StudioConfig): Them
     // 播种用户扩展钩子（仅缺失时写入；已有则不进 plan，用户内容绝不被触碰）
     if (!findUserExt(vitepressDir)) files.set('theme-user.ts', buildUserExtSeed())
     if (paletteExists) files.set('theme/studio/palette.css', `${comment('.css')}\n${palette}`)
-    if (needLayout) {
-      files.set('theme/studio/studio.css', STUDIO_CSS)
-      files.set('theme/studio/theme-data.mjs', buildThemeDataContent(config))
-      files.set('theme/studio/StudioLayout.vue', STUDIO_LAYOUT_VUE)
-      files.set('theme/studio/HomeBlocks.vue', HOME_BLOCKS_VUE)
-      files.set('theme/studio/StudioFooter.vue', STUDIO_FOOTER_VUE)
-      files.set('theme/studio/StudioAds.vue', STUDIO_ADS_VUE)
-    }
+    if (needLayout) addLayoutFiles(files)
   }
   return { files, injectCss: null }
 }
@@ -812,6 +1322,12 @@ export function syncThemeFiles(
   const created: string[] = []
   const updated: string[] = []
   const removed: string[] = []
+  // 目录是否由本工具创建：必须在写盘前判定。已有用户目录（融合模式）绝不能被记成 Studio 创建，
+  // 否则清空主题时可能把用户的 theme/ 目录一并 rmdir。
+  const dirExistedBefore = fs.existsSync(themeDirOf(vitepressDir))
+  const dirWasEmptyBefore = dirExistedBefore
+    ? fs.readdirSync(themeDirOf(vitepressDir)).filter((n) => !/\.timestamp-[\w-]+\.mjs$/.test(n)).length === 0
+    : false
 
   // custom 态注入文件（.vitepress/.studio/theme-palette.css）：派生数据，随规划写/删，不入备份
   const injectAbs = path.join(vitepressDir, '.studio', 'theme-palette.css')
@@ -872,17 +1388,21 @@ export function syncThemeFiles(
   }
 
   // themeDirCreated 一旦为 true 就保持，直到目录真的被 rmdir
-  const dirExistedBefore = fs.existsSync(themeDirOf(vitepressDir))
-  const themeDirCreated = (manifest?.themeDirCreated ?? false) || (dirExistedBefore && !manifest)
+  const themeDirCreated =
+    (manifest?.themeDirCreated ?? false) ||
+    (plan.files.size > 0 && (!dirExistedBefore || dirWasEmptyBefore))
 
   // 目录清空级联（先于 manifest 写入）：Studio 创建的目录必须随最后一次删除一并移除，
-  // 否则悬空的 theme/ 目录会让 @theme/index 解析失败、整站构建报错
+  // 否则悬空的 theme/ 目录会让 @theme/index 解析失败、整站构建报错。
+  // 融合模式面向用户自有目录：只有目录确实为空时才移除，用户文件/子目录绝不受影响。
   const dir = themeDirOf(vitepressDir)
   let dirGone = false
   if (fs.existsSync(dir)) {
     const studioDir = path.join(dir, 'studio')
     if (fs.existsSync(studioDir)) removeEmptyDir(studioDir)
-    if (themeDirCreated) dirGone = removeEmptyDir(dir)
+    if (themeDirCreated || (plan.files.size === 0 && oldFiles.length > 0)) {
+      dirGone = removeEmptyDir(dir)
+    }
   }
 
   // manifest 更新（themeDirCreated 一旦为 true 就保持，直到目录真的被 rmdir）

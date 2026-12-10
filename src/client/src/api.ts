@@ -33,11 +33,16 @@ import type {
   DeployPlatform,
   DeployPreviewResponse,
   DeployApplyResponse,
+  PublishCheckRequest,
   PublishCheckResponse,
   PublishPreviewRequest,
   PublishPreviewResponse,
   PublishApplyRequest,
   PublishApplyResponse,
+  ColumnSyncPreviewRequest,
+  ColumnSyncPreviewResponse,
+  ColumnSyncApplyRequest,
+  ColumnSyncApplyResponse,
   ManagedPreviewResponse,
   ManagedEnableRequest,
   ManagedEnableResponse,
@@ -82,6 +87,57 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     throw new ApiError(msg, res.status, data)
   }
   return data as T
+}
+
+/** 从 Content-Disposition 取附件名（优先 RFC 5987 的 UTF-8 形式，目录名可能有中文） */
+function filenameFromDisposition(cd: string): string {
+  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(cd)
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim())
+    } catch { /* 落到下面的普通形式 */ }
+  }
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(cd)
+  return plain ? plain[1].trim() : ''
+}
+
+/** 触发浏览器保存文件：对象 URL 用完延迟释放，避免个别浏览器下载被截断 */
+function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+/**
+ * 打包产物并直接下载（POST /api/build/zip 现在返回 zip 附件而不是 JSON）。
+ * 走 blob 中转而不是直接跳 URL：失败时能拿到服务端的 error 文案，
+ * 直接跳转会把 JSON 错误显示成整页、丢掉当前视图。
+ */
+async function downloadZip(): Promise<{ name: string; bytes: number; zipPath: string }> {
+  const res = await fetch('/api/build/zip', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  })
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`
+    try {
+      const data = (await res.json()) as Record<string, unknown>
+      if (data && typeof data.error === 'string') msg = data.error
+    } catch { /* 非 JSON 响应 */ }
+    throw new ApiError(msg, res.status)
+  }
+  const blob = await res.blob()
+  const name = filenameFromDisposition(res.headers.get('content-disposition') ?? '') || 'dist.zip'
+  const rawPath = res.headers.get('x-zip-path') ?? ''
+  saveBlob(blob, name)
+  return { name, bytes: blob.size, zipPath: rawPath ? decodeURIComponent(rawPath) : '' }
 }
 
 export const api = {
@@ -144,7 +200,7 @@ export const api = {
   // ---- Phase 3 ----
   buildStart: () => request<BuildStatusResponse>('/api/build/start', { method: 'POST', body: JSON.stringify({}) }),
   buildStatus: () => request<BuildStatusResponse>('/api/build/status'),
-  buildZip: () => request<{ ok: boolean; zipPath: string }>('/api/build/zip', { method: 'POST', body: JSON.stringify({}) }),
+  buildZip: downloadZip,
   diagnosticsScan: () => request<DiagnosticReport>('/api/diagnostics/scan', { method: 'POST', body: JSON.stringify({}) }),
   diagnosticsFix: (items: DiagnosticItem[]) =>
     request<DiagnosticsFixResponse>('/api/diagnostics/fix', { method: 'POST', body: JSON.stringify({ items }) }),
@@ -153,12 +209,17 @@ export const api = {
   deployApply: (platform: DeployPlatform) =>
     request<DeployApplyResponse>('/api/deploy/apply', { method: 'POST', body: JSON.stringify({ platform }) }),
   // ---- 栏目发布 ----
-  publishCheck: (relPath: string) =>
-    request<PublishCheckResponse>('/api/publish/check', { method: 'POST', body: JSON.stringify({ relPath }) }),
+  publishCheck: (body: PublishCheckRequest) =>
+    request<PublishCheckResponse>('/api/publish/check', { method: 'POST', body: JSON.stringify(body) }),
   publishPreview: (body: PublishPreviewRequest) =>
     request<PublishPreviewResponse>('/api/publish/preview', { method: 'POST', body: JSON.stringify(body) }),
   publishApply: (body: PublishApplyRequest) =>
     request<PublishApplyResponse>('/api/publish/apply', { method: 'POST', body: JSON.stringify(body) }),
+  // ---- 栏目同步 ----
+  columnSyncPreview: (body: ColumnSyncPreviewRequest) =>
+    request<ColumnSyncPreviewResponse>('/api/columns/sync/preview', { method: 'POST', body: JSON.stringify(body) }),
+  columnSyncApply: (body: ColumnSyncApplyRequest) =>
+    request<ColumnSyncApplyResponse>('/api/columns/sync/apply', { method: 'POST', body: JSON.stringify(body) }),
   // ---- 托管模式 ----
   managedPreview: () => request<ManagedPreviewResponse>('/api/managed/preview'),
   managedEnable: (body: ManagedEnableRequest) =>

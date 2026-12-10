@@ -64,10 +64,8 @@ const isHome = ref(false)
 const pickerVisible = ref(false)
 const pickerTarget = ref<{ obj: Record<string, unknown>; key: string } | null>(null)
 const imagePickerShow = ref(false)
-const heroImageTarget = ref<'light' | 'dark'>('light')
 const iconPickerShow = ref(false)
 const iconTarget = ref<number | null>(null)
-const iconPickerTarget = ref<'light' | 'dark'>('light')
 const saving = ref(false)
 
 const hero = ref<HeroData>({})
@@ -243,10 +241,6 @@ function iconSrc(icon: FeatureIcon): string | null {
   if (typeof o.light === 'string' && o.light) return o.light
   return null
 }
-function iconDark(icon: FeatureIcon): string | null {
-  const o = iconObject(icon)
-  return o && typeof o.dark === 'string' && o.dark ? o.dark : null
-}
 function iconAlt(icon: FeatureIcon): string {
   const o = iconObject(icon)
   return o && typeof o.alt === 'string' ? o.alt : ''
@@ -275,9 +269,6 @@ function thumbOf(src: string | null): string | null {
 function iconThumb(icon: FeatureIcon): string | null {
   return thumbOf(iconSrc(icon))
 }
-function iconDarkThumb(icon: FeatureIcon): string | null {
-  return thumbOf(iconDark(icon))
-}
 function setIconText(f: FeatureItem, v: string): void {
   const s = v.trim()
   // 输入图片路径时按 VitePress 的图片图标对象保存，否则会当成文本渲染
@@ -287,20 +278,10 @@ function setIconText(f: FeatureItem, v: string): void {
   }
   f.icon = v
 }
-function setIconImage(f: FeatureItem, url: string, target: 'light' | 'dark' = 'light'): void {
+function setIconImage(f: FeatureItem, url: string): void {
   const src = /^(https?:\/\/|data:)/i.test(url) ? url : url.startsWith('/') ? url : '/' + url
   const cur = iconObject(f.icon)
-  const curLight = iconSrc(f.icon)
-  const curDark = iconDark(f.icon)
-  const light = target === 'light' ? src : (curLight || src)
-  const dark = target === 'dark' ? src : (curDark || '')
-  const img: FeatureIconImage = {}
-  if (dark) {
-    img.light = light
-    img.dark = dark
-  } else {
-    img.src = light
-  }
+  const img: FeatureIconImage = { src }
   img.alt = (cur && typeof cur.alt === 'string' && cur.alt) || str(f.title) || '特性图标'
   img.width = cur && typeof cur.width === 'string' && cur.width ? cur.width : '48'
   img.height = cur && typeof cur.height === 'string' && cur.height ? cur.height : '48'
@@ -329,15 +310,14 @@ function clearFeatureIcon(f: FeatureItem): void {
   f.icon = undefined
 }
 
-function openIconPicker(i: number, target: 'light' | 'dark' = 'light'): void {
+function openIconPicker(i: number): void {
   iconTarget.value = i
-  iconPickerTarget.value = target
   iconPickerShow.value = true
 }
 function onIconPicked(url: string): void {
   const i = iconTarget.value
   if (i == null || !features.value[i]) return
-  setIconImage(features.value[i], url, iconPickerTarget.value)
+  setIconImage(features.value[i], url)
 }
 
 function fillExample(): void {
@@ -363,7 +343,8 @@ function openPicker(obj: Record<string, unknown>, key: string): void {
 }
 function onPicked(route: string): void {
   const t = pickerTarget.value
-  if (t) t.obj[t.key] = route.startsWith('/') ? route : '/' + route
+  // PageSelectorModal 已返回完整链接（站内 /xxx，外链原样），不再补前缀
+  if (t) t.obj[t.key] = route
 }
 const hasHome = computed(() => isHome.value || mode.value === 'raw')
 
@@ -374,40 +355,30 @@ function heroImageLight(): string {
   if (typeof img.light === 'string' && img.light) return img.light
   return typeof img.src === 'string' ? img.src : ''
 }
-function heroImageDark(): string {
-  const img = hero.value.image
-  return img && typeof img === 'object' && typeof img.dark === 'string' ? img.dark : ''
-}
 function heroImageAlt(): string {
   const img = hero.value.image
   return img && typeof img === 'object' && typeof img.alt === 'string' ? img.alt : ''
 }
-function setHeroImage(light: string, dark = '', alt = ''): void {
-  if (!light && !dark) {
+function setHeroImage(src: string, alt = ''): void {
+  if (!src) {
     hero.value.image = undefined
     return
   }
-  if (dark) hero.value.image = { light: light || dark, dark, ...(alt ? { alt } : {}) }
-  else if (alt) hero.value.image = { src: light, alt }
-  else hero.value.image = light
+  if (alt) hero.value.image = { src, alt }
+  else hero.value.image = src
 }
 function heroImageThumb(src = heroImageLight()): string | null {
   if (!src || !src.startsWith('/') || src.startsWith('//')) return null
   return api.imageUrl('public' + src)
 }
-function openHeroImagePicker(target: 'light' | 'dark'): void {
-  heroImageTarget.value = target
+function openHeroImagePicker(): void {
   imagePickerShow.value = true
 }
 function onImagePicked(url: string): void {
-  if (heroImageTarget.value === 'dark') setHeroImage(heroImageLight(), url, heroImageAlt())
-  else setHeroImage(url, heroImageDark(), heroImageAlt())
+  setHeroImage(url, heroImageAlt())
 }
 function clearHeroImage(): void {
   hero.value.image = undefined
-}
-function clearHeroDark(): void {
-  setHeroImage(heroImageLight(), '', heroImageAlt())
 }
 </script>
 
@@ -444,14 +415,14 @@ function clearHeroDark(): void {
           <div class="hero-upload">
             <div class="hero-image-slots">
               <div class="hero-image-slot">
-                <span class="hero-image-label">浅色</span>
+                <span class="hero-image-label">图片</span>
                 <div class="upload-tile-wrap">
                   <button
                     type="button"
                     class="upload-tile"
                     :class="{ filled: !!heroImageThumb() }"
-                    title="点击从图片库选择浅色主视觉"
-                    @click="openHeroImagePicker('light')"
+                    title="点击从图片库选择主视觉"
+                    @click="openHeroImagePicker"
                   >
                     <img v-if="heroImageThumb()" :src="heroImageThumb()!" alt="主视觉图片" />
                     <svg v-else viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -466,32 +437,6 @@ function clearHeroDark(): void {
                     class="upload-tile-remove"
                     title="清除主视觉"
                     @click="clearHeroImage"
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-              <div class="hero-image-slot">
-                <span class="hero-image-label">深色（可选）</span>
-                <div class="upload-tile-wrap">
-                  <button
-                    type="button"
-                    class="upload-tile"
-                    :class="{ filled: !!heroImageThumb(heroImageDark()) }"
-                    title="点击从图片库选择深色主视觉"
-                    @click="openHeroImagePicker('dark')"
-                  >
-                    <img v-if="heroImageThumb(heroImageDark())" :src="heroImageThumb(heroImageDark())!" alt="深色主视觉图片" />
-                    <svg v-else viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6">
-                      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
-                    </svg>
-                  </button>
-                  <button
-                    v-if="heroImageDark()"
-                    type="button"
-                    class="upload-tile-remove"
-                    title="清除深色主视觉"
-                    @click="clearHeroDark"
                   >
                     ×
                   </button>
@@ -550,17 +495,17 @@ function clearHeroDark(): void {
             <NButton size="tiny" quaternary type="error" @click="removeFeature(i)">删除</NButton>
           </div>
           <div class="feature-body">
-            <!-- 左栏：图标（文本 / 图片） -->
+            <!-- 左栏：图标（图片 / Emoji 文本） -->
             <div class="feature-icon-col">
               <div class="feature-icon-tiles">
                 <div class="feature-icon-slot">
-                  <span class="feature-icon-label">浅色</span>
+                  <span class="feature-icon-label">图标</span>
                   <button
                     type="button"
                     class="feature-icon-tile"
                     :class="{ filled: !!iconThumb(f.icon) }"
-                    title="点击从图片库选择浅色图标"
-                    @click="openIconPicker(i, 'light')"
+                    title="点击从图片库选择图标"
+                    @click="openIconPicker(i)"
                   >
                     <img v-if="iconThumb(f.icon)" :src="iconThumb(f.icon)!" alt="图标预览" />
                     <span v-else-if="iconText(f.icon)" class="emoji-preview">{{ iconText(f.icon) }}</span>
@@ -571,31 +516,16 @@ function clearHeroDark(): void {
                     </svg>
                   </button>
                 </div>
-                <div class="feature-icon-slot">
-                  <span class="feature-icon-label">深色</span>
-                  <button
-                    type="button"
-                    class="feature-icon-tile"
-                    :class="{ filled: !!iconDarkThumb(f.icon) }"
-                    title="点击从图片库选择深色图标"
-                    @click="openIconPicker(i, 'dark')"
-                  >
-                    <img v-if="iconDarkThumb(f.icon)" :src="iconDarkThumb(f.icon)!" alt="深色图标预览" />
-                    <svg v-else viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6">
-                      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
-                    </svg>
-                  </button>
-                </div>
               </div>
               <NInput
                 :value="iconText(f.icon)"
                 size="tiny"
                 placeholder="Emoji / 图标 HTML"
-                title="输入 emoji 或 HTML 图标；点上方浅色 / 深色图片块可从图片库选择或上传图片"
+                title="输入 emoji 或 HTML 图标；点上方图片块可从图片库选择或上传图片"
                 @update:value="(v: string) => setIconText(f, v)"
               />
               <NButton
-                v-if="iconThumb(f.icon) || iconDarkThumb(f.icon) || iconText(f.icon)"
+                v-if="iconThumb(f.icon) || iconText(f.icon)"
                 size="tiny"
                 quaternary
                 type="error"
@@ -665,7 +595,7 @@ function clearHeroDark(): void {
 
     <template v-else>
       <div class="raw-hint">
-        首页内容由 frontmatter 驱动，普通 Markdown 预览无法还原首页效果，因此这里为纯源码编辑。保存后请点顶部「预览站点」查看真实效果。
+        首页由 frontmatter 驱动，源码模式不提供可视化预览；保存后请点顶部「预览站点」查看效果。
       </div>
       <div class="card">
         <div class="card-title">index.md 源码 <span class="card-sub">完整文件（含 frontmatter）</span></div>

@@ -167,10 +167,16 @@ export function themeConfig() {
   return state.config.themeConfig
 }
 
-/** 帮助函数：确保 theme 存在并返回引用（主题管理页写配置用） */
+/** 帮助函数：确保 theme 存在并返回引用（主题外观页写配置用） */
 export function ensureTheme() {
   if (!state.config.theme) state.config.theme = {}
   return state.config.theme
+}
+
+/** 帮助函数：确保 features 存在并返回引用（功能扩展页写配置用） */
+export function ensureFeatures() {
+  if (!state.config.features) state.config.features = {}
+  return state.config.features
 }
 
 /** 深拷贝并剥离前端内部字段（__uid 等），保证落盘 JSON 干净 */

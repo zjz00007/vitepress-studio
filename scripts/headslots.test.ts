@@ -12,6 +12,7 @@ import {
   withBase,
   toAbsolute
 } from '../src/client/src/lib/headSlots'
+import { stripEmptyDescriptionMeta } from '../src/server/studioConfig'
 import type { HeadConfig } from '../src/shared/types'
 
 let failed = 0
@@ -143,6 +144,57 @@ eq(
   '换统计脚本不碰 JSON-LD（改 analytics 不能改坏结构化数据）',
   replaceSlot(withLd, 'script', [['script', {}, 'new()']]),
   [ldEntry, ['script', {}, 'new()']]
+)
+
+console.log('9) 空 meta description 落盘前清洗（否则顶掉 VitePress 自动生成的描述）')
+const headWithEmpty: HeadConfig[] = [
+  ['meta', { name: 'description', content: '' }],
+  ['meta', { name: 'description', content: '   ' }],
+  ['meta', { name: 'description', content: '有值，保留' }],
+  ['meta', { name: 'keywords', content: '' }],
+  ['link', { rel: 'icon', href: '/favicon.ico' }]
+]
+eq(
+  '只丢空的 description，其余原样',
+  stripEmptyDescriptionMeta(headWithEmpty),
+  [
+    ['meta', { name: 'description', content: '有值，保留' }],
+    ['meta', { name: 'keywords', content: '' }],
+    ['link', { rel: 'icon', href: '/favicon.ico' }]
+  ]
+)
+eq('没有 description 时长度不变', stripEmptyDescriptionMeta([['meta', { name: 'keywords', content: 'x' }]]).length, 1)
+eq(
+  'og:description 不受影响（它由 transformHead 生成，不在 head 里）',
+  stripEmptyDescriptionMeta([['meta', { property: 'og:description', content: '' }]]).length,
+  1
+)
+
+console.log('10) og:image 附属标签随图托管（换图/清图必须一起变，否则留陈旧宽高）')
+eq('width 归 share', slotOf(['meta', { property: 'og:image:width', content: '1200' }]), 'share')
+eq('height 归 share', slotOf(['meta', { property: 'og:image:height', content: '630' }]), 'share')
+eq('alt 归 share', slotOf(['meta', { property: 'og:image:alt', content: '站点标题' }]), 'share')
+eq(
+  '清图把附属标签一并移除',
+  replaceSlot(
+    [
+      ['meta', { property: 'og:image', content: 'https://x.com/a.png' }],
+      ['meta', { property: 'og:image:width', content: '1200' }],
+      ['meta', { property: 'og:image:alt', content: '站点标题' }],
+      ['meta', { name: 'og:site_name', content: 'keep' }]
+    ],
+    'share',
+    []
+  ),
+  [['meta', { name: 'og:site_name', content: 'keep' }]]
+)
+eq(
+  '分区计数含附属标签',
+  partition([
+    ['meta', { property: 'og:image:width', content: '1200' }],
+    ['meta', { property: 'og:type', content: 'website' }]
+  ]).share.length,
+  1
 )
 
 if (failed) {

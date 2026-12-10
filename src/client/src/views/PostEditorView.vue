@@ -146,12 +146,13 @@ async function tryPublish(): Promise<void> {
   if (!current.value) return
   const relPath = current.value.relPath
   try {
-    const check = await api.publishCheck(relPath)
+    const check = await api.publishCheck({ relPath, columns: studio.config.columns })
     if (!check.applicable) return
-    if (check.inList && check.sidebar.addedCount === 0) return
+    if (!check.needsPublish && check.sidebar.addedCount === 0) return
     const preview = await api.publishPreview({
       relPath,
-      sidebarExisting: clientSidebarFor(check.sidebar.prefix)
+      sidebarExisting: clientSidebarFor(check.sidebar.prefix),
+      columns: studio.config.columns
     })
     publishState.value = { show: true, preview, publishing: false }
   } catch {
@@ -164,10 +165,15 @@ async function confirmPublish(): Promise<void> {
   if (!pv || !current.value) return
   publishState.value.publishing = true
   try {
-    // 1. 栏目页文章列表（服务端自动备份 + 乐观锁）
+    // 1. 栏目页文章列表（目标页 + 父栏目聚合页；服务端自动备份 + 多文件乐观锁）
+    const indexBaseHashes = Object.fromEntries(
+      (pv.indexWrites ?? []).map((w) => [w.relPath, w.hash])
+    )
     const res = await api.publishApply({
       relPath: current.value.relPath,
-      indexBaseHash: pv.indexHash
+      indexBaseHash: pv.indexHash,
+      indexBaseHashes,
+      columns: studio.config.columns
     })
     // 2. 侧边栏收录（走配置保存流；已注入时直接应用，否则进页面底部「保存」按钮）
     let sidebarNote = ''
@@ -199,7 +205,15 @@ async function confirmPublish(): Promise<void> {
     publishState.value.preview = null
     publishState.value.show = false
     const dirLabel = studio.config.columns?.[pv.dir]?.label ?? pv.dir
-    message.success(`已发布到「${dirLabel}」栏目${res.created ? '（已创建栏目页）' : ''}${sidebarNote}`, {
+    const indexNote =
+      res.indexWrites.length === 0
+        ? pv.autoList
+          ? ''
+          : '（已关闭自动列表，未修改栏目页）'
+        : res.created
+          ? '（已创建栏目页）'
+          : `（已更新 ${res.indexWrites.length} 个栏目页）`
+    message.success(`已发布到「${dirLabel}」栏目${indexNote}${sidebarNote}`, {
       duration: 6000
     })
     await refreshFiles()

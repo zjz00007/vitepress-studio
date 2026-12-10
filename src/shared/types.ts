@@ -146,14 +146,38 @@ export interface SitemapFeatureConfig {
   lastmodFromFile?: boolean
 }
 
+/**
+ * robots.txt 自动生成（构建结束输出 dist/robots.txt）。
+ * 项目已有 public/robots.txt 时以该文件为准，运行时不覆盖。
+ */
+export interface RobotsFeatureConfig {
+  enabled?: boolean
+  /** 规则正文；留空使用内置默认（允许全部抓取 + Content-Signal） */
+  content?: string
+  /** 按 siteUrl 自动追加 Sitemap 行；正文已含 Sitemap 时跳过。缺省视为开启 */
+  autoSitemap?: boolean
+}
+
 /** Studio 原生站点功能（仅托管模式生效：包装文件内置运行时按此字段启用构建钩子） */
+/**
+ * Studio 原生扩展功能（VitePress 原生之外的「功能扩展」）。
+ * 按各功能自己的「载体」生效，UI 统一在「功能扩展」页：
+ * - 页面内容类（footer / homeBlocks / pricing / ads）：由生成的客户端主题文件承载，与托管模式无关；
+ * - 构建增强类（llms / seo / sitemap / robots）：由托管包装内嵌运行时承载，仅托管模式生效。
+ */
 export interface StudioFeatures {
+  footer?: StudioFooterConfig
+  homeBlocks?: HomeBlock[]
+  /** 价格方案（多档套餐卡片，生成态主题渲染进首页） */
+  pricing?: StudioPricingConfig
+  ads?: StudioAdsConfig
   llms?: LlmsFeatureConfig
   seo?: SeoFeatureConfig
   sitemap?: SitemapFeatureConfig
+  robots?: RobotsFeatureConfig
 }
 
-// ---------- 主题管理（内置预设皮肤，仅官方默认主题） ----------
+// ---------- 主题外观（内置预设皮肤，仅官方默认主题） ----------
 
 /** 内置主题预设 id（'default' = 官方原样，不改色） */
 export type ThemePresetId = 'default' | 'ocean' | 'forest' | 'violet' | 'rose' | 'amber'
@@ -167,7 +191,8 @@ export interface ThemeBrand {
 /** Studio 富页脚的单条链接 */
 export interface ThemeFooterLink {
   text: string
-  link: string
+  /** 跳转地址；留空时页脚只显示文字，不渲染成链接 */
+  link?: string
   target?: string
 }
 
@@ -227,6 +252,47 @@ export interface HomeGalleryBlock {
 
 export type HomeBlock = HomeCtaBlock | HomeCardsBlock | HomeGalleryBlock
 
+// ---------- 价格方案（多档套餐卡片，生成态主题渲染进首页） ----------
+
+/** 套餐权益项；included=false 渲染为灰色「未包含」 */
+export interface StudioPricingFeatureItem {
+  text: string
+  /** 缺省为 true */
+  included?: boolean
+}
+
+/** 单个套餐卡片 */
+export interface StudioPricingPlan {
+  name: string
+  /** Emoji / 文本或图片路径（与首页卡片图标同规则） */
+  icon?: string
+  /** 适用场景等一句话说明 */
+  description?: string
+  /** 价格主文案，如「免费」「¥ 59」 */
+  price?: string
+  /** 价格后缀，如「/ 月」「/ 7 天」 */
+  priceSuffix?: string
+  /** 价格下方的补充说明，如「按年付 ¥ 590，立省 2 个月」 */
+  note?: string
+  buttonText?: string
+  buttonLink?: string
+  /** 高亮推荐档：品牌色描边 + 角标 + 主色按钮 */
+  recommended?: boolean
+  /** 角标文案，缺省「推荐」 */
+  recommendedText?: string
+  features?: StudioPricingFeatureItem[]
+}
+
+/** 价格方案区块（features.pricing） */
+export interface StudioPricingConfig {
+  enabled?: boolean
+  /** 区块主标题 */
+  title?: string
+  /** 区块副标题 */
+  description?: string
+  plans?: StudioPricingPlan[]
+}
+
 // ---------- 广告位（生成态主题 #aside-ads-before，与官方 Carbon Ads 并存） ----------
 
 /** 自定义广告卡片：渲染在文档页右侧目录下方，官方 Carbon Ads 卡片在其下方 */
@@ -245,19 +311,28 @@ export interface StudioAdsConfig {
   items?: StudioAdItem[]
 }
 
-/** studio.config.json 的 theme 字段（Studio 主题定制层，非 VitePress 原生键） */
+/** studio.config.json 的 theme 字段（仅主题外观，非 VitePress 原生键） */
 export interface StudioThemeConfig {
   preset?: ThemePresetId
   /** 缺省取预设 brand；'default' 预设且无 brand = 不改色 */
   brand?: ThemeBrand
-  footer?: StudioFooterConfig
-  /** 数组顺序即渲染顺序（拖拽用 __uid，cleanConfig 已剥离） */
-  homeBlocks?: HomeBlock[]
-  /** 自定义广告位（仅 Studio 生成态主题可用；custom 态降级） */
-  ads?: StudioAdsConfig
+  /**
+   * 融合模式：项目已有自定义主题时，生成一个优先级更高的入口扩展用户主题，
+   * 保留其 enhanceApp / setup / 样式 / 全局组件，只把 Layout 换成 Studio 布局，
+   * 从而启用首页区块 / 价格方案 / 富页脚 / 广告位。默认关闭（custom 态仅配色注入）。
+   */
+  compose?: boolean
 }
 
 /** studio.config.json 顶层结构（Studio 可视化管理的字段子集） */
+/** 单个栏目的 Studio 设置：中文名 + 是否自动生成栏目页文章列表 */
+export interface ColumnConfig {
+  /** 中文显示名；缺省时前端回退目录名 */
+  label?: string
+  /** 发布文章时是否自动重建该栏目页 index.md 的文章列表（缺省 true） */
+  autoList?: boolean
+}
+
 export interface StudioConfig {
   title?: string
   /** 页面标题后缀；字符串支持 :title 占位，false 表示禁用后缀 */
@@ -277,11 +352,11 @@ export interface StudioConfig {
   appearance?: AppearanceConfig
   /** 是否启用 Git 最后更新时间 */
   lastUpdated?: boolean
-  /** 栏目中文名映射：key 为栏目目录路由名（如 guide），value.label 为中文显示名 */
-  columns?: Record<string, { label: string }>
-  /** Studio 原生站点功能（llms.txt / SEO 增强 / sitemap），仅托管模式生效 */
+  /** 栏目中文名映射与栏目页行为：key 为栏目目录路由名（如 guide） */
+  columns?: Record<string, ColumnConfig>
+  /** Studio 原生扩展功能（页面内容扩展 + 构建增强），见「功能扩展」 */
   features?: StudioFeatures
-  /** Studio 主题定制层（预设/品牌色/富页脚/首页区块），见「主题管理」 */
+  /** Studio 主题外观层（预设/品牌色/融合模式），见「主题管理」 */
   theme?: StudioThemeConfig
   themeConfig?: ThemeConfig
 }
@@ -347,6 +422,8 @@ export interface ProjectInfo {
    * studio=Studio 主题入口在位；custom=用户自有主题文件（高级主题功能降级为仅配色注入）
    */
   themeState: 'free' | 'studio' | 'custom'
+  /** custom 态是否可启用融合模式（存在可被优先级更高的入口遮蔽的用户主题入口） */
+  themeComposeAvailable: boolean
   /** Studio 已生成的主题文件（相对项目根 POSIX 路径，来自 manifest） */
   studioThemeFiles: string[]
   /** Markdown 文档数量（不含 index.md） */
@@ -410,21 +487,44 @@ export interface ColumnEntry {
   dir: string
   /** 中文显示名（未设置映射时为 null） */
   label: string | null
-  /** 栏目内文章数（排除 index.md 栏目页） */
+  /** 本目录直属文章数（排除 index.md 栏目页） */
   articles: number
+  /** 所有子栏目文章总数（不含本目录直属文章） */
+  descendantArticles: number
+  /** 没有直属文章、主要靠子栏目聚合的父栏目 */
+  aggregate: boolean
   /** 是否存在栏目页 index.md */
   hasIndex: boolean
+  /** 是否自动生成栏目页文章列表（缺省 true） */
+  autoList: boolean
 }
 
 export interface ColumnListResponse {
   columns: ColumnEntry[]
 }
 
+/** 栏目页文章摘要 */
+export interface ColumnArticleSummary {
+  title: string
+  url: string
+  dated: boolean
+}
+
+/** 父栏目聚合列表中的一个分组（直属文章组或子栏目组） */
+export interface ColumnArticleGroupSummary {
+  /** 分组目录（相对 srcDir）；直属文章组等于父栏目目录 */
+  dir: string
+  label: string
+  articles: ColumnArticleSummary[]
+}
+
 export interface ColumnCreateRequest {
   /** 中文栏目名（必填） */
   label: string
-  /** 目录名（必填，不含扩展名）：小写字母、数字、连字符，且不以连字符开头/结尾 */
+  /** 目录名（必填，单段，不含扩展名）：小写字母、数字、连字符，且不以连字符开头/结尾 */
   slug: string
+  /** 上级栏目目录（可选，相对 srcDir 的 POSIX 路径）；缺省 = 顶级栏目 */
+  parentDir?: string
 }
 
 export interface ColumnCreateResponse {
@@ -494,7 +594,7 @@ export interface ConfigApplyResponse {
 /**
  * 主题文件同步结果。free 态生成 .vitepress/theme/ 文件全集；
  * custom 态只产出 .vitepress/.studio/theme-palette.css 供托管 runtime 注入 head。
- * skipped 说明为何未同步（如 themeState=custom 且勾了区块/页脚）。
+ * skipped 说明为何未同步（如 themeState=custom 且勾了区块/价格方案/页脚）。
  */
 export interface ThemeSyncResult {
   created: string[]
@@ -614,6 +714,8 @@ export interface SidebarGenerateResponse {
   addedCount: number
   /** 合并后该前缀的完整侧边栏（只增不删），供前端写入待保存配置 */
   mergedItems: SidebarItem[]
+  /** 实际写入的侧边栏前缀；子栏目会并入已有父级（如 /tech/） */
+  prefix: string
 }
 
 export interface LinkScanResponse {
@@ -701,8 +803,43 @@ export interface DeployApplyResponse {
 
 // ---------- 栏目发布（index.md 作为栏目页） ----------
 
+/** 一次栏目页写入（目标栏目页或逐级父栏目聚合页） */
+export interface ColumnIndexWriteSummary {
+  dir: string
+  relPath: string
+  kind: 'target' | 'ancestor'
+  /** 写入前内容 sha1；文件不存在为 null（乐观锁基准） */
+  hash: string | null
+  created: boolean
+  /** 写入后较写入前是否真的有变化 */
+  changed: boolean
+  /** 已有内容但没有 Studio 列表标记（target 仅在发布流允许追加） */
+  requiresMarker: boolean
+}
+
+/** 被跳过的栏目页（关闭自动列表 / 无 index.md / 无标记） */
+export interface ColumnIndexSkipSummary {
+  dir: string
+  relPath: string
+  kind: 'target' | 'ancestor'
+  reason: 'disabled' | 'missing' | 'no-marker' | 'empty'
+}
+
+/** 父级栏目页当前的收录状态（发布检测用） */
+export interface ColumnAncestorState {
+  dir: string
+  relPath: string
+  exists: boolean
+  hasListBlock: boolean
+  autoList: boolean
+  /** 当前文章是否已在该父栏目聚合页的列表区块内 */
+  inList: boolean
+}
+
 export interface PublishCheckRequest {
   relPath: string
+  /** 客户端当前栏目设置（可能含未保存的 autoList 开关），缺省用磁盘配置 */
+  columns?: StudioConfig['columns']
 }
 
 export interface PublishCheckResponse {
@@ -718,6 +855,12 @@ export interface PublishCheckResponse {
   hasListBlock: boolean
   /** 当前文章是否已在列表区块内 */
   inList: boolean
+  /** 本栏目是否开启自动列表 */
+  autoList: boolean
+  /** 是否需要更新栏目页（目标页或任一受管父级聚合页） */
+  needsPublish: boolean
+  /** 父级栏目页状态（由深到浅） */
+  ancestors: ColumnAncestorState[]
   articleTitle: string
   sidebar: {
     /** 路由前缀，如 /guide/ */
@@ -731,6 +874,8 @@ export interface PublishPreviewRequest {
   relPath: string
   /** 客户端当前侧边栏中该前缀的条目（可能含未保存修改），缺省用磁盘配置 */
   sidebarExisting?: SidebarItem[]
+  /** 客户端当前栏目设置（可能含未保存的 autoList 开关），缺省用磁盘配置 */
+  columns?: StudioConfig['columns']
 }
 
 export interface PublishPreviewResponse {
@@ -742,6 +887,14 @@ export interface PublishPreviewResponse {
   indexAfter: string
   /** 写入前乐观锁（indexBefore 的 sha1；新建为 null） */
   indexHash: string | null
+  /** 本栏目是否开启自动列表 */
+  autoList: boolean
+  /** 目标栏目页已有内容但没有 Studio 列表标记：发布流会在文末追加区块 */
+  requiresMarker: boolean
+  /** 本次将写入的栏目页（目标页 + 受管父级聚合页，仅 changed=true） */
+  indexWrites: ColumnIndexWriteSummary[]
+  /** 本次跳过的栏目页及原因 */
+  skipped: ColumnIndexSkipSummary[]
   /** 将进入列表的文章（按 date 倒序） */
   articles: Array<{ title: string; url: string; dated: boolean }>
   sidebar: {
@@ -753,8 +906,12 @@ export interface PublishPreviewResponse {
 
 export interface PublishApplyRequest {
   relPath: string
-  /** 预览时返回的 indexHash，冲突返回 409 */
+  /** 兼容旧客户端：目标栏目页的预览 hash，冲突返回 409 */
   indexBaseHash?: string | null
+  /** 新的多文件乐观锁：relPath → 预览时返回的 hash（新建为 null） */
+  indexBaseHashes?: Record<string, string | null>
+  /** 客户端当前栏目设置（可能含未保存的 autoList 开关），缺省用磁盘配置 */
+  columns?: StudioConfig['columns']
 }
 
 export interface PublishApplyResponse {
@@ -762,6 +919,73 @@ export interface PublishApplyResponse {
   indexRel: string
   created: boolean
   hash: string
+  indexWrites: ColumnIndexWriteSummary[]
+  skipped: ColumnIndexSkipSummary[]
+}
+
+// ---------- 栏目同步（不依赖具体文章，补齐目录列表与侧边栏） ----------
+
+export interface ColumnSyncPreviewRequest {
+  dir: string
+  /** 客户端当前完整侧边栏（可能含未保存修改）；缺省用磁盘配置 */
+  sidebar?: SidebarValue
+  /** 客户端当前栏目设置（可能含未保存的 autoList 开关），缺省用磁盘配置 */
+  columns?: StudioConfig['columns']
+}
+
+export interface ColumnSyncPreviewResponse {
+  dir: string
+  indexRel: string
+  /** 栏目页不存在，将新建 */
+  indexCreate: boolean
+  indexBefore: string | null
+  indexAfter: string
+  /** 栏目页是否已有 Studio 文章列表标记区块 */
+  hasListBlock: boolean
+  /** 已有栏目页但没有标记区块：必须先手动加标记，避免重复追加 */
+  requiresMarker: boolean
+  /** 本栏目是否开启自动列表 */
+  autoList: boolean
+  /** 写入前乐观锁（indexBefore 的 sha1；新建为 null） */
+  indexHash: string | null
+  /** 本次将写入的栏目页（目标页 + 受管父级聚合页，仅 changed=true） */
+  indexWrites: ColumnIndexWriteSummary[]
+  /** 本次跳过的栏目页及原因 */
+  skipped: ColumnIndexSkipSummary[]
+  /** 全部文章（直属 + 子栏目），按日期倒序 */
+  articles: ColumnArticleSummary[]
+  /** 子栏目文章总数 */
+  descendantArticles: number
+  /** 按子栏目分组的列表；叶子栏目只有直属文章组 */
+  groups: ColumnArticleGroupSummary[]
+  sidebar: {
+    prefix: string
+    mergedItems: SidebarItem[]
+    addedCount: number
+  }
+  /** 栏目页内容与侧边栏都没有变化 */
+  unchanged: boolean
+}
+
+export interface ColumnSyncApplyRequest {
+  dir: string
+  /** 兼容旧客户端：目标栏目页的预览 hash，冲突返回 409 */
+  indexBaseHash?: string | null
+  /** 新的多文件乐观锁：relPath → 预览时返回的 hash（新建为 null） */
+  indexBaseHashes?: Record<string, string | null>
+  /** 客户端当前栏目设置（可能含未保存的 autoList 开关），缺省用磁盘配置 */
+  columns?: StudioConfig['columns']
+}
+
+export interface ColumnSyncApplyResponse {
+  ok: boolean
+  indexRel: string
+  created: boolean
+  /** 栏目页内容是否真的发生变化 */
+  changed: boolean
+  hash: string
+  indexWrites: ColumnIndexWriteSummary[]
+  skipped: ColumnIndexSkipSummary[]
 }
 
 // ---------- 托管模式 ----------

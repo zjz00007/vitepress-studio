@@ -14,8 +14,9 @@ import {
 } from 'naive-ui'
 import PageSelectorModal from '../components/PageSelectorModal.vue'
 import SidebarItemCard from '../components/SidebarItemCard.vue'
-import { markDirty, themeConfig } from '../store'
+import { markDirty, themeConfig, useStudio } from '../store'
 import { api } from '../api'
+import { groupColumns } from '../lib/columns'
 import { countSidebarLinks, initNavUids, readSidebarMap } from '../lib/nav'
 import type {
   SidebarItem,
@@ -25,6 +26,7 @@ import type {
 } from '../../../shared/types'
 
 const tc = themeConfig
+const studio = useStudio()
 const { message, dialog } = createDiscreteApi(['message', 'dialog'])
 
 const emit = defineEmits<{
@@ -83,8 +85,24 @@ async function loadColumns(): Promise<void> {
 
 onMounted(() => void loadColumns())
 
-function displayNameOf(c: ColumnEntry): string {
+/** 与页面选择器一致：叠加本地待保存的中文名，并按顶级目录分组、子栏目缩进 */
+const labeledColumns = computed(() => {
+  const labels = studio.config.columns ?? {}
+  return columns.value.map((c) => ({ ...c, label: labels[c.dir]?.label ?? c.label }))
+})
+const columnRows = computed(() => groupColumns(labeledColumns.value))
+
+function columnName(c: ColumnEntry): string {
   return c.label ?? c.dir.split('/').pop() ?? c.dir
+}
+
+/** 纯分组目录（本身不是栏目）的组头显示名 */
+function groupTitle(dir: string): string {
+  return studio.config.columns?.[dir]?.label ?? dir
+}
+
+function dirIndent(depth: number): Record<string, string> {
+  return { paddingLeft: `${10 + depth * 18}px` }
 }
 
 // ---------- 选中态 ----------
@@ -131,8 +149,8 @@ const selectedTitle = computed(() => {
   const sel = selected.value
   if (!sel) return ''
   if (sel.type === 'other') return sel.prefix === '/' ? '全站侧边栏' : '其他页面组'
-  const col = columns.value.find((c) => c.dir === sel.dir)
-  return col ? displayNameOf(col) : sel.dir
+  const col = labeledColumns.value.find((c) => c.dir === sel.dir)
+  return col ? columnName(col) : sel.dir
 })
 
 const selectedDesc = computed(() => {
@@ -175,13 +193,13 @@ function removeCurrent(): void {
   if (!sel || !prefix) return
   const isColumn = sel.type === 'column'
   const name = isColumn
-    ? (columns.value.find((c) => c.dir === sel.dir)?.label ?? sel.dir)
+    ? (labeledColumns.value.find((c) => c.dir === sel.dir)?.label ?? sel.dir)
     : prefix
   dialog.warning({
     title: '删除侧边栏配置',
     content: isColumn
-      ? `将移除栏目「${name}」侧边栏里的全部 ${entryCount(prefix)} 个页面。修改先进入待保存状态，点底部「保存」后才落盘。`
-      : `将移除路径 ${prefix} 下的 ${entryCount(prefix)} 个侧边栏页面。修改先进入待保存状态，点底部「保存」后才落盘。`,
+      ? `将移除栏目「${name}」侧边栏里的全部 ${entryCount(prefix)} 个页面，点底部「保存」后生效。`
+      : `将移除路径 ${prefix} 下的 ${entryCount(prefix)} 个侧边栏页面，点底部「保存」后生效。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: () => {
@@ -283,7 +301,7 @@ async function runScan(): Promise<void> {
     })
     // 写入待保存配置，最终由页面底部「保存」diff 预览确认落盘
     for (const item of res.mergedItems) initNavUids(item)
-    ensureRec()[prefix] = res.mergedItems
+    ensureRec()[res.prefix] = res.mergedItems
     markDirty()
     if (res.addedCount === 0) {
       message.info('本栏目页面都已收录，无需添加')
@@ -327,28 +345,41 @@ async function runLinkScan(): Promise<void> {
       </div>
       <div class="side-hint">选择一个栏目，管理它侧边栏里显示哪些页面</div>
 
-      <NEmpty
-        v-if="columns.length === 0"
-        description="还没有栏目，可在「栏目管理」中创建"
-        size="small"
-        style="padding: 8px 0"
-      />
-      <button
-        v-for="c in columns"
-        :key="c.dir"
-        type="button"
-        class="side-item"
-        :class="{ active: selected?.type === 'column' && selected.dir === c.dir }"
-        @click="selectColumn(c)"
-      >
-        <span class="side-name">{{ displayNameOf(c) }}</span>
-        <span class="side-sub">
-          <span class="cell-path">/{{ c.dir }}/</span>
-          <span class="tag" :class="entryCount(`/${c.dir}/`) > 0 ? 'green' : 'gray'">
-            {{ entryCount(`/${c.dir}/`) > 0 ? `${entryCount(`/${c.dir}/`)} 个页面` : '未添加' }}
-          </span>
-        </span>
-      </button>
+      <div v-if="columnsLoading" class="side-hint">加载中…</div>
+      <template v-else>
+        <NEmpty
+          v-if="columnRows.length === 0"
+          description="还没有栏目，可在「栏目管理」中创建"
+          size="small"
+          style="padding: 8px 0"
+        />
+        <template v-for="row in columnRows" :key="row.kind === 'group' ? row.key : row.col.dir">
+          <div v-if="row.kind === 'group'" class="side-group" :title="`/${row.title}/`">
+            <span class="side-group-icon" aria-hidden="true">📁</span>
+            <span class="side-group-name">{{ groupTitle(row.title) }}</span>
+            <span class="side-group-count">{{ row.count }}</span>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="side-item"
+            :class="{ active: selected?.type === 'column' && selected.dir === row.col.dir }"
+            :style="dirIndent(row.depth)"
+            @click="selectColumn(row.col)"
+          >
+            <span class="side-item-main">
+              <span v-if="row.depth > 0" class="side-branch" aria-hidden="true">└</span>
+              <span class="side-name">{{ columnName(row.col) }}</span>
+            </span>
+            <span class="side-sub">
+              <span class="cell-path">/{{ row.col.dir }}/</span>
+              <span class="tag" :class="entryCount(`/${row.col.dir}/`) > 0 ? 'green' : 'gray'">
+                {{ entryCount(`/${row.col.dir}/`) > 0 ? `${entryCount(`/${row.col.dir}/`)} 个页面` : '未添加' }}
+              </span>
+            </span>
+          </button>
+        </template>
+      </template>
 
       <template v-if="otherPrefixes.length > 0">
         <div class="pane-head mt16">其他页面组</div>
@@ -369,7 +400,7 @@ async function runLinkScan(): Promise<void> {
       </template>
 
       <div class="sb-side-tip">
-        发布文章时会自动加入所属栏目；目录已删除或手动添加的路径会归入「其他页面组」。
+        发布文章时会自动加入所属栏目；已删除目录的路径会归入「其他页面组」。
       </div>
     </div>
 
@@ -505,6 +536,21 @@ async function runLinkScan(): Promise<void> {
   color: var(--text4);
   padding: 0 8px 8px;
 }
+/* 与页面选择器左侧栏目列表一致：分组头 + 子栏目缩进 */
+.side-item-main { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.side-item-main .side-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-branch { flex-shrink: 0; color: var(--text4); font-size: 12px; }
+.side-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 2px 12px;
+  font-size: 12px;
+  color: var(--text3);
+}
+.side-group-icon { flex-shrink: 0; font-size: 12px; line-height: 1; }
+.side-group-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text2); }
+.side-group-count { font-size: 11px; color: var(--text4); }
 .sb-side-tip {
   font-size: 12px;
   color: var(--text4);

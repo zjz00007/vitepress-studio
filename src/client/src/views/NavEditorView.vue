@@ -305,8 +305,7 @@ const pageIcon = '<path d="M7 3h7l5 5v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0
           @update:value="(v: string) => (activeMatch = v)"
         />
         <div class="hint">
-          控制当前页面在哪个路径下高亮此菜单。绝大多数情况留空即可 —— VitePress 会根据链接自动判断；
-          仅当菜单指向一个栏目目录、希望在栏目内任意页面都保持高亮时才需要填写，如 /guide/。
+          一般留空。仅当菜单指向栏目目录、需要在栏目内所有页面保持高亮时填写，如 /guide/。
         </div>
       </div>
     </NModal>

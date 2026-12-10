@@ -11,25 +11,44 @@ import type { ColumnEntry, StudioConfig } from '../shared/types.js'
 import { scanPages } from './pages.js'
 import { scanColumnArticles, columnIndexRelPath, LIST_START, LIST_END } from './column.js'
 
-/** 扫描全部栏目（深度优先，名称排序），label 读自配置映射 */
+/**
+ * 扫描全部栏目（深度优先，名称排序），label 读自配置映射。
+ *
+ * 除了「目录里直接有 Markdown」的传统栏目，也把「自身没有直属文章、
+ * 但子栏目有文章」的纯分组目录作为聚合栏目返回（aggregate=true），
+ * 这样父栏目页可以统一聚合子栏目文章。
+ */
 export function scanColumns(srcDirAbs: string, config: StudioConfig): ColumnEntry[] {
   const labels = config.columns ?? {}
   const out: ColumnEntry[] = []
-  const walk = (nodes: ReturnType<typeof scanPages>): void => {
+
+  /** 返回该目录整棵子树的文章总数（含自身直属文章） */
+  const walk = (nodes: ReturnType<typeof scanPages>): number => {
+    let subtreeTotal = 0
     for (const n of nodes) {
       if (n.type !== 'dir') continue
-      if ((n.children ?? []).some((c) => c.type === 'file')) {
-        const dir = n.route
+      const childTotal = walk(n.children ?? [])
+      const directArticles = scanColumnArticles(srcDirAbs, n.route)
+      const directCount = directArticles.length
+      const hasAnyDirectMarkdown = (n.children ?? []).some((c) => c.type === 'file')
+
+      // 传统栏目：目录里有 Markdown；聚合栏目：自己没有 Markdown，但后代有文章
+      if (hasAnyDirectMarkdown || childTotal > 0) {
         out.push({
-          dir,
-          label: labels[dir]?.label ?? null,
-          articles: scanColumnArticles(srcDirAbs, dir).length,
-          hasIndex: fs.existsSync(path.resolve(srcDirAbs, columnIndexRelPath(dir)))
+          dir: n.route,
+          label: labels[n.route]?.label ?? null,
+          articles: directCount,
+          descendantArticles: childTotal,
+          aggregate: directCount === 0 && childTotal > 0,
+          hasIndex: fs.existsSync(path.resolve(srcDirAbs, columnIndexRelPath(n.route))),
+          autoList: labels[n.route]?.autoList !== false
         })
       }
-      walk(n.children ?? [])
+      subtreeTotal += directCount + childTotal
     }
+    return subtreeTotal
   }
+
   walk(scanPages(srcDirAbs))
   return out.sort((a, b) => a.dir.localeCompare(b.dir, 'zh-CN'))
 }

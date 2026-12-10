@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { countNewLinks, createDateResolver, generateSidebar, mergeAddOnly, mergesIntoByDir, normRoute } from '../src/server/autosidebar.js'
+import { buildColumnSidebar, countNewLinks, createDateResolver, generateSidebar, mergeAddOnly, mergesIntoByDir, normRoute, resolveSidebarPrefix } from '../src/server/autosidebar.js'
 import type { SidebarItem } from '../src/shared/types.js'
 
 let passed = 0
@@ -378,6 +378,43 @@ console.log('[autosidebar] generateSidebar：栏目首页不进侧边栏')
   } finally {
     fs.rmSync(gtmp, { recursive: true, force: true })
   }
+}
+
+console.log('[autosidebar] 栏目发布/同步：侧边栏归属')
+
+{
+  ok('子栏目优先并入已有父级 /tech/', () => {
+    assert.equal(resolveSidebarPrefix({ '/tech/': [], '/': [] }, 'tech/guide'), '/tech/')
+  })
+  ok('顶层新栏目使用自己的 /news/', () => {
+    assert.equal(resolveSidebarPrefix({ '/tech/': [], '/': [] }, 'news'), '/news/')
+  })
+  ok('已有更具体的子栏目侧边栏时取最长匹配', () => {
+    assert.equal(resolveSidebarPrefix({ '/tech/': [], '/tech/guide/': [] }, 'tech/guide'), '/tech/guide/')
+  })
+  ok('没有侧边栏配置时回退到 /dir/', () => {
+    assert.equal(resolveSidebarPrefix(undefined, 'tech/guide'), '/tech/guide/')
+    assert.equal(resolveSidebarPrefix([], 'tech/guide'), '/tech/guide/')
+  })
+
+  const generated = [{ text: '新文', link: '/tech/guide/brand-new' }]
+  const wrapped = buildColumnSidebar('/tech/', 'tech/guide', generated, {
+    'tech/guide': { label: '规范与指南' }
+  })
+  ok('并入父级时包成子栏目分组，并使用中文栏目名', () => {
+    assert.equal(wrapped.length, 1)
+    assert.equal(wrapped[0].text, '规范与指南')
+    assert.deepEqual(wrapped[0].items, generated)
+  })
+  ok('分组被已有同目录分组吸收，不裂出重复组', () => {
+    const merged = mergeAddOnly(techExisting, wrapped)
+    assert.deepEqual(groupTexts(merged), ['规范与指南', '开发实践'])
+    assert.ok(findGroup(merged, '规范与指南').items!.some((i) => i.link === '/tech/guide/brand-new'))
+    assert.equal(merged.some((i) => i.link === '/tech/guide/brand-new'), false)
+  })
+  ok('栏目自己的 /dir/ 保持平铺，不额外包一层', () => {
+    assert.deepEqual(buildColumnSidebar('/news/', 'news', generated), generated)
+  })
 }
 
 console.log(`[autosidebar] ${passed} 项通过`)

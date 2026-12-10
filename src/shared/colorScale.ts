@@ -165,14 +165,19 @@ function renderVars(map: Record<string, string>, selector: string): string {
 /**
  * 由 theme 配置产出完整调色 CSS（palette.css / head 注入共用同一实现）。
  * 无任何可派生内容时返回 ''（调用方据此跳过写文件）。
+ *
+ * @param options.hideNativeFooter 富页脚启用时隐藏 VitePress 原生 .VPFooter，避免双页脚。
+ *   页脚已迁到 features（不再属于 theme），故单独传入。
  */
-export function buildPaletteCss(theme: StudioThemeConfig | undefined | null): string {
-  if (!theme) return ''
+export function buildPaletteCss(
+  theme: StudioThemeConfig | undefined | null,
+  options?: { hideNativeFooter?: boolean }
+): string {
   const blocks: string[] = []
   const brand = effectiveBrand(theme)
   if (brand) {
     const scale = deriveBrandScale(brand)
-    const preset = presetById(theme.preset)
+    const preset = presetById(theme?.preset)
     const heroLight: Record<string, string> = {}
     const heroDark: Record<string, string> = {}
     if (preset?.hero?.gradient) {
@@ -194,7 +199,7 @@ export function buildPaletteCss(theme: StudioThemeConfig | undefined | null): st
     blocks.push(renderVars({ ...scale.dark, ...heroDark }, '.dark'))
   }
   // 富页脚启用时隐藏原生 .VPFooter，避免双页脚
-  if (theme.footer?.enabled) {
+  if (options?.hideNativeFooter) {
     blocks.push('.VPFooter {\n  display: none;\n}')
   }
   return blocks.filter(Boolean).join('\n') + (blocks.length ? '\n' : '')

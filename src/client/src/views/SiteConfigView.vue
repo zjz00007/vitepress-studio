@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NDynamicInput, NForm, NFormItem, NGi, NGrid, NInput, NInputNumber, NSelect, NSwitch, createDiscreteApi } from 'naive-ui'
+import { NForm, NFormItem, NGi, NGrid, NInput, NInputNumber, NSelect, NSwitch, createDiscreteApi } from 'naive-ui'
 import { themeConfig, markDirty, useStudio } from '../store'
 import { api } from '../api'
 import { rebaseShareUrls, replaceSlot } from '../lib/headSlots'
@@ -85,41 +85,19 @@ function onLastUpdated(on: boolean): void {
   markDirty()
 }
 
-// ---------- SEO 增强（features，仅托管模式生效：包装文件内置运行时读取该字段） ----------
-function ensureFeatures() {
-  if (!studio.config.features) studio.config.features = {}
-  return studio.config.features
+// ---------- 官方广告（Carbon Ads，VitePress 原生 themeConfig.carbonAds） ----------
+function carbonValue(key: 'code' | 'placement'): string {
+  return String(tc().carbonAds?.[key] ?? '')
 }
-function managedOk(): boolean {
-  return studio.attachMode === 'managed'
-}
-function llmsEnabled(): boolean {
-  return studio.config.features?.llms?.enabled === true
-}
-function onLlmsToggle(on: boolean): void {
-  ensureFeatures().llms = { ...ensureFeatures().llms, enabled: on }
-  markDirty()
-}
-function onLlmsIntro(v: string): void {
-  ensureFeatures().llms = { ...ensureFeatures().llms, intro: v.trim() || undefined }
-  markDirty()
-}
-function seoFlag(key: 'perPageMeta' | 'autoDescription'): boolean {
-  return studio.config.features?.seo?.[key] === true
-}
-function onSeoToggle(key: 'perPageMeta' | 'autoDescription', on: boolean): void {
-  ensureFeatures().seo = { ...ensureFeatures().seo, [key]: on }
-  markDirty()
-}
-function sitemapEnabled(): boolean {
-  return studio.config.features?.sitemap?.enabled === true
-}
-function onSitemapToggle(on: boolean): void {
-  ensureFeatures().sitemap = { ...ensureFeatures().sitemap, enabled: on }
-  markDirty()
-}
-function onLastmodToggle(on: boolean): void {
-  ensureFeatures().sitemap = { ...ensureFeatures().sitemap, lastmodFromFile: on }
+function setCarbon(key: 'code' | 'placement', v: string): void {
+  const next: { code: string; placement: string; format?: 'classic' } = {
+    code: carbonValue('code'),
+    placement: carbonValue('placement'),
+    [key]: v
+  }
+  // 两个值都清空时不写空对象：VitePress 的 v-if=theme.carbonAds 会误判为已配置
+  if (!next.code && !next.placement) delete tc().carbonAds
+  else tc().carbonAds = next
   markDirty()
 }
 
@@ -297,8 +275,18 @@ function fmtBase(v: string): void {
   markDirty()
 }
 
-function onSocialUpdate(list: SocialLink[]): void {
-  tc().socialLinks = list
+function socialLinks(): SocialLink[] {
+  return Array.isArray(tc().socialLinks) ? tc().socialLinks : []
+}
+function addSocialLink(): void {
+  ensureSocial().push({ icon: 'github', link: '' })
+  markDirty()
+}
+function removeSocialLink(i: number): void {
+  const list = ensureSocial()
+  // 始终保留一行表单，避免删除后退回空白状态
+  if (list.length <= 1) return
+  list.splice(i, 1)
   markDirty()
 }
 
@@ -530,12 +518,17 @@ function onLangChange(v: string): void {
 }
 
 // 进入页面时补齐历史配置里缺失的文案（不覆盖已有值），避免"选了中文却还是英文"
-onMounted(() => { applyLocalePreset(true) })
+onMounted(() => {
+  applyLocalePreset(true)
+  // 社交链接没有数据时直接展示一行表单，避免只出现空状态提示
+  if (!Array.isArray(tc().socialLinks) || tc().socialLinks.length === 0) {
+    tc().socialLinks = [{ icon: 'github', link: '' }]
+  }
+})
 
 // ---------- Logo：从图片库选择 / 上传 ----------
 
 const logoPickerShow = ref(false)
-const logoPickerTarget = ref<'light' | 'dark'>('light')
 
 function logoLight(): string {
   const logo = tc().logo
@@ -543,30 +536,23 @@ function logoLight(): string {
   if (typeof logo === 'string') return logo
   return 'light' in logo ? logo.light : logo.src
 }
-function logoDark(): string {
-  const logo = tc().logo
-  return logo && typeof logo === 'object' && 'light' in logo ? logo.dark : ''
-}
 function logoAlt(): string {
   const logo = tc().logo
   return logo && typeof logo === 'object' ? logo.alt ?? '' : ''
 }
-function setLogo(light: string, dark = '', alt = ''): void {
-  if (!light && !dark) {
+function setLogo(src: string, alt = ''): void {
+  if (!src) {
     tc().logo = undefined
     return
   }
-  if (dark) tc().logo = { light: light || dark, dark, ...(alt ? { alt } : {}) }
-  else if (alt) tc().logo = { src: light, alt }
-  else tc().logo = light
+  if (alt) tc().logo = { src, alt }
+  else tc().logo = src
 }
-function openLogoPicker(target: 'light' | 'dark'): void {
-  logoPickerTarget.value = target
+function openLogoPicker(): void {
   logoPickerShow.value = true
 }
 function onLogoPicked(url: string): void {
-  if (logoPickerTarget.value === 'dark') setLogo(logoLight(), url, logoAlt())
-  else setLogo(url, logoDark(), logoAlt())
+  setLogo(url, logoAlt())
   markDirty()
 }
 /** 站点引用路径（/images/x.png）→ 缩略图地址（public/images/x.png） */
@@ -576,10 +562,6 @@ function logoThumb(src = logoLight()): string | null {
 }
 function clearLogo(): void {
   tc().logo = undefined
-  markDirty()
-}
-function clearDarkLogo(): void {
-  setLogo(logoLight(), '', logoAlt())
   markDirty()
 }
 
@@ -613,7 +595,7 @@ const sections = [
   { key: 'basic', label: '基础信息' },
   { key: 'head', label: '页面头部' },
   { key: 'features', label: '功能开关' },
-  { key: 'seo', label: 'SEO 增强' },
+  { key: 'carbon', label: '官方广告' },
   { key: 'layout', label: '布局与导航' },
   { key: 'route', label: '路由与构建' },
   { key: 'search', label: '搜索' },
@@ -675,7 +657,7 @@ onBeforeUnmount(() => {
     </nav>
 
     <div id="sec-basic" class="card sec">
-      <div class="card-title">基础信息 <span class="card-sub">来自 studio.config.json，经底部「保存」确认落盘</span></div>
+      <div class="card-title">基础信息 <span class="card-sub">修改后点底部「保存」生效</span></div>
       <NForm label-placement="left" label-align="right" label-width="110px">
         <NFormItem label="站点标题">
           <div class="field-limited">
@@ -745,7 +727,7 @@ onBeforeUnmount(() => {
               placeholder="vitepress, 静态站点, 文档"
               @update:value="onKeywordsInput"
             />
-            <span class="field-note">英文逗号分隔，Google、百度等搜索引擎已明确不再把 keywords 当作排名依据。</span>
+            <span class="field-note">英文逗号分隔</span>
           </div>
         </NFormItem>
         <NFormItem label="部署路径 base">
@@ -758,14 +740,14 @@ onBeforeUnmount(() => {
           <div class="logo-field">
             <div class="logo-slots">
               <div class="logo-slot">
-                <span class="logo-slot-label">浅色</span>
+                <span class="logo-slot-label">Logo</span>
                 <div class="upload-tile-wrap">
                   <button
                     type="button"
                     class="upload-tile"
                     :class="{ filled: !!logoThumb() }"
-                    title="点击从图片库选择浅色 Logo"
-                    @click="openLogoPicker('light')"
+                    title="点击从图片库选择 Logo"
+                    @click="openLogoPicker"
                   >
                     <img v-if="logoThumb()" :src="logoThumb()!" alt="站点 Logo" />
                     <svg v-else viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -780,32 +762,6 @@ onBeforeUnmount(() => {
                     class="upload-tile-remove"
                     title="清除 Logo"
                     @click="clearLogo"
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-              <div class="logo-slot">
-                <span class="logo-slot-label">深色（可选）</span>
-                <div class="upload-tile-wrap">
-                  <button
-                    type="button"
-                    class="upload-tile"
-                    :class="{ filled: !!logoThumb(logoDark()) }"
-                    title="点击从图片库选择深色 Logo"
-                    @click="openLogoPicker('dark')"
-                  >
-                    <img v-if="logoThumb(logoDark())" :src="logoThumb(logoDark())!" alt="深色模式 Logo" />
-                    <svg v-else viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6">
-                      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
-                    </svg>
-                  </button>
-                  <button
-                    v-if="logoDark()"
-                    type="button"
-                    class="upload-tile-remove"
-                    title="清除深色 Logo"
-                    @click="clearDarkLogo"
                   >
                     ×
                   </button>
@@ -843,56 +799,25 @@ onBeforeUnmount(() => {
       </NForm>
     </div>
 
-    <div id="sec-seo" class="card sec">
-      <div class="card-title">SEO 增强 <span class="card-sub">llms.txt / canonical / sitemap，构建时由托管包装自动实现</span></div>
-      <div v-if="!managedOk()" class="hint" style="margin-bottom: 12px">
-        此功能依赖托管模式的包装配置注入构建钩子，请先在「项目概览 → 接入方式」启用托管。
+    <div id="sec-carbon" class="card sec">
+      <div class="card-title">官方广告（Carbon Ads） <span class="card-sub">写入 themeConfig.carbonAds</span></div>
+      <div v-if="studio.attachMode === 'none'" class="hint" style="margin-bottom: 12px">
+        当前未接入 Studio 配置，保存不会生效；请先在「项目概览」启用托管或注入。
       </div>
       <NForm label-placement="left" label-align="right" label-width="110px">
-        <NFormItem label="llms.txt">
-          <div class="search-switch-field">
-            <NSwitch :value="llmsEnabled()" :disabled="!managedOk()" @update:value="onLlmsToggle" />
-            <span class="hint">构建结束生成 llms.txt，按栏目自动收录文章（GEO：供 AI 搜索引擎引用）</span>
-          </div>
+        <NFormItem label="Code">
+          <NInput :value="carbonValue('code')" placeholder="Carbon 后台的 serve / code" @update:value="(v: string) => setCarbon('code', v)" />
         </NFormItem>
-        <NFormItem v-if="llmsEnabled()" label="llms 简介">
-          <NInput
-            type="textarea"
-            :rows="2"
-            :value="studio.config.features?.llms?.intro ?? ''"
-            placeholder="留空则使用站点描述"
-            @update:value="onLlmsIntro"
-          />
+        <NFormItem label="Placement">
+          <NInput :value="carbonValue('placement')" placeholder="Carbon 后台的 placement" @update:value="(v: string) => setCarbon('placement', v)" />
         </NFormItem>
-        <NFormItem label="页面 canonical">
-          <div class="search-switch-field">
-            <NSwitch :value="seoFlag('perPageMeta')" :disabled="!managedOk()" @update:value="(v: boolean) => onSeoToggle('perPageMeta', v)" />
-            <span class="hint">为每页补 canonical 与 og:url / og:title / og:description（需在基础信息填写站点网址）</span>
-          </div>
-        </NFormItem>
-        <NFormItem label="自动摘要">
-          <div class="search-switch-field">
-            <NSwitch :value="seoFlag('autoDescription')" :disabled="!managedOk()" @update:value="(v: boolean) => onSeoToggle('autoDescription', v)" />
-            <span class="hint">页面未写 description 时，自动提取正文首段（不改动文章文件）</span>
-          </div>
-        </NFormItem>
-        <NFormItem label="sitemap.xml">
-          <div class="search-switch-field">
-            <NSwitch :value="sitemapEnabled()" :disabled="!managedOk()" @update:value="onSitemapToggle" />
-            <span class="hint">构建时生成站点地图，hostname 使用站点网址</span>
-          </div>
-        </NFormItem>
-        <NFormItem v-if="sitemapEnabled()" label="lastmod">
-          <div class="search-switch-field">
-            <NSwitch
-              :value="studio.config.features?.sitemap?.lastmodFromFile === true"
-              :disabled="!managedOk()"
-              @update:value="onLastmodToggle"
-            />
-            <span class="hint">按源文件修改时间补全（无 Git 仓库时的兜底）</span>
-          </div>
+        <NFormItem label="Format">
+          <NInput value="classic（当前版本固定）" disabled />
         </NFormItem>
       </NForm>
+      <div class="hint">
+        Carbon Ads 渲染在文档页右侧目录下方；官方当前版本固定 classic。自定义广告卡在「功能扩展 → 自定义广告位」。
+      </div>
     </div>
 
     <div id="sec-layout" class="card sec">
@@ -992,7 +917,7 @@ onBeforeUnmount(() => {
         <NFormItem label="启用搜索">
           <div class="search-switch-field">
             <NSwitch :value="searchEnabled()" @update:value="onSearchToggle" />
-            <span class="hint">开启后自动写入搜索文案，语言随站点配置同步</span>
+            <span class="hint">自动写入搜索文案，语言随站点配置同步</span>
           </div>
         </NFormItem>
       </NForm>
@@ -1024,43 +949,49 @@ onBeforeUnmount(() => {
         <span>图标类型</span>
         <span>主页链接</span>
         <span>无障碍标签</span>
+        <span class="social-link-head-ops" aria-hidden="true" />
       </div>
-      <NDynamicInput
-        :value="ensureSocial()"
-        :min="1"
-        :onCreate="() => ({ icon: 'github', link: '' })"
-        @update:value="onSocialUpdate"
-      >
-        <template #default="{ value }">
-          <div class="social-link-row">
-            <div class="social-link-main">
-              <NSelect
-                :value="socialIconName(value)"
-                :options="socialIconOptions"
-                @update:value="(v: string) => onSocialIcon(value, v)"
-              />
-              <NInput
-                :value="value.link"
-                placeholder="https://github.com/yourname"
-                @update:value="(v: string) => { value.link = v; markDirty() }"
-              />
-              <NInput
-                :value="value.ariaLabel ?? ''"
-                placeholder="aria-label（可选）"
-                @update:value="(v: string) => { value.ariaLabel = v || undefined; markDirty() }"
-              />
-            </div>
-            <NInput
-              v-if="socialIconName(value) === '__custom'"
-              :value="socialSvg(value)"
-              type="textarea"
-              :rows="2"
-              placeholder="粘贴完整 SVG，例如：<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>...</svg>"
-              @update:value="(v: string) => onSocialSvg(value, v)"
-            />
-          </div>
-        </template>
-      </NDynamicInput>
+      <div v-for="(value, i) in socialLinks()" :key="i" class="social-link-row">
+        <div class="social-link-main">
+          <NSelect
+            :value="socialIconName(value)"
+            :options="socialIconOptions"
+            @update:value="(v: string) => onSocialIcon(value, v)"
+          />
+          <NInput
+            :value="value.link"
+            placeholder="https://github.com/yourname"
+            @update:value="(v: string) => { value.link = v; markDirty() }"
+          />
+          <NInput
+            :value="value.ariaLabel ?? ''"
+            placeholder="aria-label（可选）"
+            @update:value="(v: string) => { value.ariaLabel = v || undefined; markDirty() }"
+          />
+          <NButton
+            size="small"
+            quaternary
+            type="error"
+            class="social-link-remove"
+            title="删除此链接"
+            :disabled="socialLinks().length <= 1"
+            @click="removeSocialLink(i)"
+          >
+            ×
+          </NButton>
+        </div>
+        <NInput
+          v-if="socialIconName(value) === '__custom'"
+          :value="socialSvg(value)"
+          type="textarea"
+          :rows="2"
+          placeholder="粘贴完整 SVG，例如：<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>...</svg>"
+          @update:value="(v: string) => onSocialSvg(value, v)"
+        />
+      </div>
+      <div class="social-link-add">
+        <NButton size="small" dashed @click="addSocialLink">+ 添加链接</NButton>
+      </div>
     </div>
 
     <div id="sec-editlink" class="card sec">
@@ -1227,10 +1158,10 @@ onBeforeUnmount(() => {
 /* 社交链接：三列表头，自定义 SVG 时在下方展开 */
 .social-link-head {
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr) 200px;
+  grid-template-columns: 140px minmax(0, 1fr) 200px 30px;
   align-items: center;
   gap: 8px;
-  padding: 0 38px 6px 0;
+  padding: 0 0 6px 0;
   font-size: 12px;
   color: var(--text3);
 }
@@ -1239,13 +1170,20 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   width: 100%;
+  margin-bottom: 8px;
 }
 .social-link-main {
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr) 200px;
+  grid-template-columns: 140px minmax(0, 1fr) 200px 30px;
   align-items: center;
   gap: 8px;
   width: 100%;
+}
+.social-link-remove {
+  justify-self: center;
+}
+.social-link-add {
+  margin-top: 2px;
 }
 .social-link-row :deep(.n-input),
 .social-link-row :deep(.n-base-selection) {

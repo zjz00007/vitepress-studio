@@ -29,8 +29,7 @@
 | `themeConfig.socialLinks` | 预置图标 / 自定义 SVG / `ariaLabel` |
 | `themeConfig.search` | 本地搜索或 Algolia（`options.appId/apiKey/indexName`） |
 | `themeConfig.docFooter` / 主题文案 | 按 `lang` 自动写入，用户无需手填 |
-| `themeConfig.carbonAds` | VitePress 原生广告位：`code` / `placement`（在「主题管理 → 广告位」Tab）；`format` 本机 1.6.4 不消费，UI 置灰说明 |
-| `theme.ads`（Studio 私有键） | 自定义广告卡片：`enabled` + `items[{image,title,description,link}]`，生成态主题渲染进 `#aside-ads-before`，与 Carbon Ads 并存；固定「广告」角标、外链 `rel="sponsored noopener noreferrer"`；custom 态不可用 |
+| `themeConfig.carbonAds` | VitePress 原生广告位：`code` / `placement`（在「站点配置 → 官方广告」）；`format` 本机 1.6.4 不消费，UI 置灰说明 |
 
 > **`head` 与 VitePress 自动生成的标签（重要）**
 > `<title>`、`meta description`、`viewport`、`charset`、`generator` 由 VitePress 依据 config 自动产出，**不要写进 `head`**：
@@ -61,6 +60,21 @@
 | `draft` | 草稿状态 |
 | 自定义字段 | 其他任意 frontmatter，支持 JSON 值 |
 
+## 功能扩展（`features` / `theme`，Studio 私有键）
+
+Studio 在 VitePress 原生之外提供的功能集中在「功能扩展」页，数据写 `studio.config.json` 顶层 `features` 与 `theme`（都不是 VitePress 合法顶层键，仅 Studio 消费）：
+
+| 键 | 说明 |
+| --- | --- |
+| `features.homeBlocks` | 首页区块：`cta` / `cards` / `gallery`（每类固定 1 组），生成态主题渲染进 `#home-features-after` |
+| `features.pricing` | 价格方案：`enabled` + `title` / `description` + `plans[{name,icon,description,price,priceSuffix,note,buttonText,buttonLink,recommended,recommendedText,features[{text,included}]}]`，生成态主题渲染进首页 |
+| `features.footer` | 富页脚：`enabled` + `logo` / `copyright` / `icp` / `policeCode` / `links`，渲染进 `#layout-bottom` 并隐藏原生页脚；仅首页 layout 显示 |
+| `features.ads` | 自定义广告卡片：`enabled` + `items[{image,link}]`（`title/description` 为历史字段），生成态主题渲染进 `#aside-ads-before`，与 Carbon Ads 并存；custom 态不可用 |
+| `features.llms` / `seo` / `sitemap` / `robots` | 构建增强：由托管包装内嵌运行时实现，仅托管模式生效（`llms.txt` / canonical+og+自动摘要 / sitemap / robots.txt）；另无条件输出站点级派生标签 `og:type` `og:site_name` `og:locale` `theme-color`（明暗两条），`llms` 开启时补 `<link rel="describedby" href="/llms.txt">` |
+| `theme.preset` / `brand` / `compose` | 主题外观：预设、品牌主色、custom 态融合模式；**不再包含页脚/区块/价格方案/广告** |
+
+> 页面内容扩展（`homeBlocks` / `pricing` / `footer` / `ads`）由**生成的客户端主题文件**承载，与托管模式无关（custom 主题需启用融合模式）；构建增强由**托管运行时**承载。两类的载体不同，但统一在「功能扩展」页管理。
+
 ## 遮蔽与接管（`config.mts` 里的字面量键）
 
 `studio.config.json` 通过 `...studioConfig` 展开合并时，**写在展开之后的字面量键会整体盖住 Studio 的值**。这类键由 `detectProject` 扫出为 `info.shadowedKeys`，概览页警告条可一键「接管」（见 ARCHITECTURE.md 4.5）。
@@ -90,4 +104,5 @@
 2. `src/server/index.ts`：把新的顶层键加入 `isValidConfig` 白名单与结构校验。
 3. `src/server/project.ts`：把新的顶层键加入 `STUDIO_MANAGED_KEYS`，用于提示 `config.mts` 遮蔽并决定哪些键可以一键接管（同时检查 `src/server/adopt.ts` 的 `ADOPTABLE_KEYS` 覆盖关系）。
 4. 对应视图/组件：写入 `studio.config` 或页面 frontmatter，并调用 `markDirty()`。
-5. 执行 `npm run build`，再用 `node bin/vp-studio.mjs --cwd ..\demo-docs --no-open` 做冒烟验证。
+5. **新增「功能扩展」项**：在 `src/shared/features.ts` 的 `FEATURE_GROUPS` 登记（分组/文案/载体 + `key`/`icon`/`summary`，左栏导航与详情头靠它们渲染）→ 在 `isFeatureEnabled` 补启用判据（FeaturesView 状态点与保存前预检自动生效）→ `src/shared/types.ts` 的 `StudioFeatures` 加字段 → `src/server/studioConfig.ts` 的 `isValidFeatures` 加结构校验 → `src/client/src/views/FeaturesView.vue` 补一个 `v-show` 详情面板（未启用时只给「启用后可配置」说明）；若由生成态主题承载，还要改 `src/server/theme.ts` 的 `buildThemeDataContent` / `planThemeFiles`。最后在 `scripts/features.test.ts` 补一条判据断言。
+6. 执行 `npm run build`，再用 `node bin/vp-studio.mjs --cwd ..\demo-docs --no-open` 做冒烟验证。

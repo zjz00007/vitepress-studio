@@ -22,7 +22,7 @@ async function zip(): Promise<void> {
   try {
     const res = await api.buildZip()
     zipPath.value = res.zipPath
-    message.success(`已打包: ${res.zipPath}`)
+    message.success(`已下载 ${res.name}`)
   } catch (e) {
     message.error((e as Error).message)
   } finally {
@@ -64,7 +64,7 @@ async function loadPreview(): Promise<void> {
 async function confirmDeploy(): Promise<void> {
   dialog.warning({
     title: '确认应用',
-    content: '确认写入部署配置文件？同名文件会被覆盖，写入前自动备份，可在「备份管理」回滚。',
+    content: '确认写入部署配置文件？同名文件会被覆盖，写入前自动备份。',
     positiveText: '确认写入',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -151,7 +151,7 @@ onMounted(() => {
         </NButton>
         <NButton size="small" :disabled="!preview" @click="copyContent">复制内容</NButton>
         <NButton size="small" :loading="previewing" @click="loadPreview">重新生成预览</NButton>
-        <span class="small muted">写入前自动备份，可在「备份管理」回滚；不会自动推送代码</span>
+        <span class="small muted">写入前自动备份；不会自动推送代码</span>
       </div>
     </div>
 
@@ -160,19 +160,16 @@ onMounted(() => {
       <div class="card-title">FTP 部署指引 <span class="card-sub">自有服务器</span></div>
       <div class="row row-wrap" style="margin-bottom: 10px">
         <NButton size="small" type="primary" secondary :disabled="!ok" :loading="zipping" @click="zip">
-          生成产物 zip 包
+          下载产物 zip 包
         </NButton>
         <span v-if="zipPath" class="ftp-zip-path">{{ zipPath }}</span>
       </div>
       <ol class="ftp-steps">
-        <li>
-          点击上方「生成产物 zip 包」，工具会把构建产物（docs/.vitepress/dist 内的全部文件）打包为 zip，路径会显示在按钮旁。
-        </li>
-        <li>使用你惯用的 FTP 工具（如 FileZilla、WinSCP、xftp）连接服务器，将 zip 上传到站点目录。</li>
-        <li>在服务器上解压 zip，把解压出的文件覆盖到站点根目录（nginx/apache 指向的静态目录），完成发布。</li>
+        <li>点击「下载产物 zip 包」，会打包 docs/.vitepress/dist 并直接下载；服务端同时留一份（上面绿色路径）。</li>
+        <li>用 FTP 工具把这个 zip 上传到服务器，解压并覆盖到站点根目录。</li>
       </ol>
       <div class="hint">
-        提示：zip 内即是可直接部署的静态文件，无需保留目录层级；若站点部署在子路径，请先在「站点配置 → 部署路径 base」设置正确。
+        若站点部署在子路径，请先在「站点配置 → 部署路径 base」设置正确。
       </div>
     </div>
   </div>

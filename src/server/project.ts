@@ -4,7 +4,7 @@ import type { ProjectInfo, StudioAttachMode } from '../shared/types.js'
 import { configDirUsable, findWrapper, wrapperAbsPath, wrapperExtFor } from './managed.js'
 import { detectShadowedConfigKeys } from './adopt.js'
 import { STUDIO_MANAGED_KEYS } from './studioConfig.js'
-import { detectThemeState, readThemeManifest } from './theme.js'
+import { canComposeTheme, detectThemeState, readThemeManifest } from './theme.js'
 
 /** 重新导出：常量本体已移到 studioConfig.ts（避免 project ↔ adopt 模块环），此处保持既有引用可用 */
 export { STUDIO_MANAGED_KEYS }
@@ -139,6 +139,8 @@ export function detectProject(root: string): DetectResult {
           : null))
     : null
 
+  const themeState = vitepressDir ? detectThemeState(vitepressDir) : 'free'
+
   const info: ProjectInfo = {
     root,
     srcDir: srcDirRel,
@@ -151,7 +153,9 @@ export function detectProject(root: string): DetectResult {
     canManage,
     wrapperPath,
     attachMode: 'none',
-    themeState: vitepressDir ? detectThemeState(vitepressDir) : 'free',
+    themeState,
+    themeComposeAvailable:
+      themeState === 'custom' && vitepressDir ? canComposeTheme(vitepressDir) : false,
     studioThemeFiles: vitepressDir ? (readThemeManifest(vitepressDir)?.files ?? []) : [],
     pageCount: countPages(path.join(root, srcDirRel)),
     isVitePressProject: Boolean(vitepressDir),

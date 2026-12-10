@@ -1,6 +1,6 @@
 {
   "name": "vitepress-studio",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "VitePress 可视化配置管理工具：CLI + 本地浏览器后台",
   "type": "module",
   "license": "MIT",
@@ -29,13 +29,12 @@
   "files": [
     "bin",
     "dist",
-    "ARCHITECTURE.md",
     "CONFIG-COVERAGE.md"
   ],
   "scripts": {
     "dev:client": "node scripts/copy-vditor.mjs && vite --config vite.config.client.ts",
     "dev:server": "tsx watch src/server/cli/index.ts",
-    "test": "tsx scripts/headslots.test.ts && tsx scripts/adopt.test.ts && tsx scripts/migrate.test.ts && tsx scripts/setupTakeover.test.ts && tsx scripts/autosidebar.test.ts && tsx scripts/build.test.ts && tsx scripts/theme.test.ts && tsx scripts/onboarding.test.ts",
+    "test": "tsx scripts/headslots.test.ts && tsx scripts/managed.test.ts && tsx scripts/zip.test.ts && tsx scripts/adopt.test.ts && tsx scripts/migrate.test.ts && tsx scripts/setupTakeover.test.ts && tsx scripts/autosidebar.test.ts && tsx scripts/columns.test.ts && tsx scripts/build.test.ts && tsx scripts/theme.test.ts && tsx scripts/features.test.ts && tsx scripts/onboarding.test.ts",
     "build": "npm run build:client && npm run build:server",
     "build:client": "node scripts/copy-vditor.mjs && vite build --config vite.config.client.ts",
     "build:server": "tsc -p tsconfig.server.json",

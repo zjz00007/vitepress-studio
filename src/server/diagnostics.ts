@@ -10,7 +10,7 @@ export interface DiagnosticItem {
   /** 严重度 */
   severity: 'error' | 'warning' | 'info'
   /** 问题类型 */
-  kind: 'broken-link' | 'missing-title' | 'missing-description' | 'invalid-frontmatter'
+  kind: 'broken-link' | 'missing-title' | 'missing-description' | 'invalid-frontmatter' | 'robots' | 'sitemap'
   file?: string
   message: string
   /** 是否支持一键修复 */
@@ -72,6 +72,54 @@ export function diagnoseProject(srcDirAbs: string, config: StudioConfig): Diagno
         message: '缺少页面描述，SEO 分享卡片将使用默认站点描述',
         fixable: false
       })
+    }
+  }
+
+  // 3. robots.txt：存在性 + Sitemap 地址是否和站点网址一致
+  //    构建增强里启用 robots.txt 时会在构建结束生成 dist/robots.txt，源文件缺失不算问题
+  const robotsRel = 'public/robots.txt'
+  const robotsAbs = path.join(srcDirAbs, 'public', 'robots.txt')
+  const robotsFeature = config.features?.robots?.enabled === true
+  if (!fs.existsSync(robotsAbs)) {
+    if (!robotsFeature) {
+      items.push({
+        severity: 'info',
+        kind: 'robots',
+        file: robotsRel,
+        message: '未找到 robots.txt；可在 public/robots.txt 添加，或在「功能扩展 → 构建增强」启用 robots.txt',
+        fixable: false
+      })
+    }
+  } else {
+    try {
+      const robots = fs.readFileSync(robotsAbs, 'utf-8')
+      const sitemaps = [...robots.matchAll(/^\s*Sitemap:\s*(\S+)/gim)].map((m) => m[1])
+      const siteUrl = (config.siteUrl ?? '').replace(/\/+$/, '')
+      if (siteUrl) {
+        const expected = `${siteUrl}/sitemap.xml`
+        for (const url of sitemaps) {
+          if (url.replace(/\/+$/, '') !== expected) {
+            items.push({
+              severity: 'warning',
+              kind: 'sitemap',
+              file: robotsRel,
+              message: `robots.txt 的 Sitemap 地址（${url}）与站点网址（${siteUrl}）不一致`,
+              fixable: false
+            })
+          }
+        }
+        if (sitemaps.length === 0) {
+          items.push({
+            severity: 'info',
+            kind: 'sitemap',
+            file: robotsRel,
+            message: 'robots.txt 未声明 Sitemap，搜索引擎可能更晚发现 sitemap.xml',
+            fixable: false
+          })
+        }
+      }
+    } catch {
+      // robots.txt 不是 Markdown，读取失败不阻断其它诊断
     }
   }
 

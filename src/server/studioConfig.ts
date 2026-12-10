@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import type { StudioConfig } from '../shared/types.js'
+import type { HeadConfig, StudioConfig } from '../shared/types.js'
 import { deepDiff } from './diff.js'
 
 export const STUDIO_CONFIG_NAME = 'studio.config.json'
@@ -53,9 +53,36 @@ export function readStudioConfig(vitepressDir: string): { config: StudioConfig; 
 
 export function writeStudioConfig(vitepressDir: string, config: StudioConfig): string {
   const file = studioConfigPath(vitepressDir)
-  const content = JSON.stringify(config, null, 2) + '\n'
+  const content = JSON.stringify(withoutEmptyDescriptionMeta(config), null, 2) + '\n'
   fs.writeFileSync(file, content, 'utf-8')
   return hashOf(content)
+}
+
+/**
+ * 丢掉 head 里 content 为空的 `meta[name=description]`（落盘前的清洗，所有保存路径共用）。
+ *
+ * 为什么必须丢：VitePress 构建时只要 head 中存在 description 就不再自动生成
+ * （`isDescriptionOverridden`），空标签会原样写进静态 HTML，站点描述彻底丢失；
+ * 客户端 hydration 才把它改回 siteData.description（app/composables/head.js），
+ * 于是「浏览器里看着有值、查看源码是空的」。不执行 JS 的抓取工具与 SEO 审计
+ * 工具看到的就是 `content=""`，而 og:description 走 transformHead 另一条链路
+ * 取站点描述 —— 这就是「og:description 有值、meta description 为空」的错位来源。
+ *
+ * 内容非空的 description 属于「与自动生成冲突」，由 HeadEditor 的冲突条提示用户自行移除，这里不动。
+ */
+export function stripEmptyDescriptionMeta(head: HeadConfig[]): HeadConfig[] {
+  return head.filter((entry) => {
+    if (String(entry[0] ?? '').toLowerCase() !== 'meta') return true
+    const attrs = entry[1] as Record<string, string> | undefined
+    if (String(attrs?.name ?? '').toLowerCase() !== 'description') return true
+    return String(attrs?.content ?? '').trim() !== ''
+  })
+}
+
+function withoutEmptyDescriptionMeta(config: StudioConfig): StudioConfig {
+  if (!Array.isArray(config.head)) return config
+  const head = stripEmptyDescriptionMeta(config.head)
+  return head.length === config.head.length ? config : { ...config, head }
 }
 
 export function hashOf(content: string): string {
@@ -70,13 +97,15 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * theme 字段形态校验（独立导出供单测直接 import）。
+ * theme 字段形态校验（仅主题外观：preset / brand / compose；独立导出供单测直接 import）。
+ * 页面内容扩展（footer/homeBlocks/pricing/ads）与构建增强（llms/seo/sitemap/robots）见 isValidFeatures。
  * 允许前端拖拽残留的 __ 前缀键（cleanConfig 落盘前会剥离）。
  */
 export function isValidTheme(v: unknown): boolean {
   if (!isPlainObject(v)) return false
   const t = v as Record<string, unknown>
-  if (!Object.keys(t).every((k) => k.startsWith('__') || ['preset', 'brand', 'footer', 'homeBlocks', 'ads'].includes(k))) return false
+  if (!Object.keys(t).every((k) => k.startsWith('__') || ['preset', 'brand', 'compose'].includes(k))) return false
+  if (t.compose !== undefined && typeof t.compose !== 'boolean') return false
 
   if (t.preset !== undefined && typeof t.preset !== 'string') return false
   if (typeof t.preset === 'string' && !THEME_PRESET_IDS.includes(t.preset)) return false
@@ -91,29 +120,47 @@ export function isValidTheme(v: unknown): boolean {
     }
   }
 
-  if (t.footer !== undefined) {
-    if (!isPlainObject(t.footer)) return false
-    const f = t.footer as Record<string, unknown>
-    if (!Object.keys(f).every((k) => k.startsWith('__') || ['enabled', 'logo', 'copyright', 'icp', 'policeCode', 'links'].includes(k))) return false
-    if (f.enabled !== undefined && typeof f.enabled !== 'boolean') return false
+  return true
+}
+
+/**
+ * features 字段形态校验（Studio 扩展功能，独立导出供单测直接 import）。
+ * 页面内容类 footer/homeBlocks/pricing/ads + 构建增强类 llms/seo/sitemap/robots。
+ */
+export function isValidFeatures(v: unknown): boolean {
+  if (!isPlainObject(v)) return false
+  const f = v as Record<string, unknown>
+  if (!Object.keys(f).every((k) =>
+    k.startsWith('__') || ['footer', 'homeBlocks', 'pricing', 'ads', 'llms', 'seo', 'sitemap', 'robots'].includes(k)
+  )) return false
+
+  // ---- 页面内容扩展（生成态主题文件承载） ----
+
+  if (f.footer !== undefined) {
+    if (!isPlainObject(f.footer)) return false
+    const ft = f.footer as Record<string, unknown>
+    if (!Object.keys(ft).every((k) => k.startsWith('__') || ['enabled', 'logo', 'copyright', 'icp', 'policeCode', 'links'].includes(k))) return false
+    if (ft.enabled !== undefined && typeof ft.enabled !== 'boolean') return false
     for (const key of ['copyright', 'icp', 'policeCode']) {
-      if (f[key] !== undefined && typeof f[key] !== 'string') return false
+      if (ft[key] !== undefined && typeof ft[key] !== 'string') return false
     }
-    if (f.logo !== undefined && typeof f.logo !== 'string' && !isPlainObject(f.logo)) return false
-    if (f.links !== undefined) {
-      if (!Array.isArray(f.links)) return false
-      for (const link of f.links) {
+    if (ft.logo !== undefined && typeof ft.logo !== 'string' && !isPlainObject(ft.logo)) return false
+    if (ft.links !== undefined) {
+      if (!Array.isArray(ft.links)) return false
+      for (const link of ft.links) {
         if (!isPlainObject(link)) return false
         const l = link as Record<string, unknown>
-        if (typeof l.text !== 'string' || typeof l.link !== 'string') return false
+        // text 是展示内容（必填）；link 可留空 → 页脚仅显示纯文字
+        if (typeof l.text !== 'string') return false
+        if (l.link !== undefined && typeof l.link !== 'string') return false
         if (l.target !== undefined && typeof l.target !== 'string') return false
       }
     }
   }
 
-  if (t.homeBlocks !== undefined) {
-    if (!Array.isArray(t.homeBlocks)) return false
-    for (const block of t.homeBlocks) {
+  if (f.homeBlocks !== undefined) {
+    if (!Array.isArray(f.homeBlocks)) return false
+    for (const block of f.homeBlocks) {
       if (!isPlainObject(block)) return false
       const b = block as Record<string, unknown>
       if (b.type === 'cta') {
@@ -140,10 +187,47 @@ export function isValidTheme(v: unknown): boolean {
     }
   }
 
+  // 价格方案：多档套餐卡片，由生成态主题渲染进首页
+  if (f.pricing !== undefined) {
+    if (!isPlainObject(f.pricing)) return false
+    const p = f.pricing as Record<string, unknown>
+    if (!Object.keys(p).every((k) => k.startsWith('__') || ['enabled', 'title', 'description', 'plans'].includes(k))) return false
+    if (p.enabled !== undefined && typeof p.enabled !== 'boolean') return false
+    for (const key of ['title', 'description']) {
+      if (p[key] !== undefined && typeof p[key] !== 'string') return false
+    }
+    if (p.plans !== undefined) {
+      if (!Array.isArray(p.plans)) return false
+      for (const plan of p.plans) {
+        if (!isPlainObject(plan)) return false
+        const pl = plan as Record<string, unknown>
+        if (!Object.keys(pl).every((k) =>
+          k.startsWith('__') ||
+          ['name', 'icon', 'description', 'price', 'priceSuffix', 'note', 'buttonText', 'buttonLink', 'recommended', 'recommendedText', 'features'].includes(k)
+        )) return false
+        if (typeof pl.name !== 'string') return false
+        if (pl.recommended !== undefined && typeof pl.recommended !== 'boolean') return false
+        for (const key of ['icon', 'description', 'price', 'priceSuffix', 'note', 'buttonText', 'buttonLink', 'recommendedText']) {
+          if (pl[key] !== undefined && typeof pl[key] !== 'string') return false
+        }
+        if (pl.features !== undefined) {
+          if (!Array.isArray(pl.features)) return false
+          for (const item of pl.features) {
+            if (!isPlainObject(item)) return false
+            const it = item as Record<string, unknown>
+            if (!Object.keys(it).every((k) => k.startsWith('__') || ['text', 'included'].includes(k))) return false
+            if (typeof it.text !== 'string') return false
+            if (it.included !== undefined && typeof it.included !== 'boolean') return false
+          }
+        }
+      }
+    }
+  }
+
   // 广告位：与官方 Carbon Ads 并存，由生成态主题渲染进 #aside-ads-before
-  if (t.ads !== undefined) {
-    if (!isPlainObject(t.ads)) return false
-    const a = t.ads as Record<string, unknown>
+  if (f.ads !== undefined) {
+    if (!isPlainObject(f.ads)) return false
+    const a = f.ads as Record<string, unknown>
     if (!Object.keys(a).every((k) => k.startsWith('__') || ['enabled', 'items'].includes(k))) return false
     if (a.enabled !== undefined && typeof a.enabled !== 'boolean') return false
     if (a.items !== undefined) {
@@ -152,14 +236,38 @@ export function isValidTheme(v: unknown): boolean {
         if (!isPlainObject(item)) return false
         const it = item as Record<string, unknown>
         // title/description 已降级为历史字段（UI 只留图片与链接），但填了仍须是字符串。
-        // 既无图片也无链接的空条目不在这里拒绝 —— 存量配置里有旧版 {title:''} 残留，
-        // 在这拦会让整份配置 400 保存不了；由 buildThemeDataContent 过滤、不渲染。
         for (const key of ['title', 'image', 'description', 'link']) {
           if (it[key] !== undefined && typeof it[key] !== 'string') return false
         }
       }
     }
   }
+
+  // ---- 构建增强（托管包装运行时承载，仅托管模式生效） ----
+  const isBool = (x: unknown) => x === undefined || typeof x === 'boolean'
+  const isSub = (x: unknown) => typeof x === 'object' && x !== null && !Array.isArray(x)
+  if (f.llms !== undefined) {
+    if (!isSub(f.llms)) return false
+    const l = f.llms as Record<string, unknown>
+    if (!isBool(l.enabled) || (l.intro !== undefined && typeof l.intro !== 'string')) return false
+  }
+  if (f.seo !== undefined) {
+    if (!isSub(f.seo)) return false
+    const s = f.seo as Record<string, unknown>
+    if (!isBool(s.perPageMeta) || !isBool(s.autoDescription)) return false
+  }
+  if (f.sitemap !== undefined) {
+    if (!isSub(f.sitemap)) return false
+    const s = f.sitemap as Record<string, unknown>
+    if (!isBool(s.enabled) || !isBool(s.lastmodFromFile)) return false
+  }
+  if (f.robots !== undefined) {
+    if (!isSub(f.robots)) return false
+    const r = f.robots as Record<string, unknown>
+    if (!isBool(r.enabled) || !isBool(r.autoSitemap)) return false
+    if (r.content !== undefined && typeof r.content !== 'string') return false
+  }
+
   return true
 }
 

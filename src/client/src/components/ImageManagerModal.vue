@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NEmpty, NImage, NModal, NRadioGroup, NRadioButton, NSpin, NUpload, createDiscreteApi, type UploadFileInfo } from 'naive-ui'
+import { NButton, NEmpty, NModal, NRadioGroup, NRadioButton, NSpin, NUpload, createDiscreteApi, type UploadFileInfo } from 'naive-ui'
 import { api } from '../api'
 import type { ImageCategory, ImageItem } from '../../../shared/types'
 
@@ -21,6 +21,8 @@ const loading = ref(false)
 const uploading = ref(false)
 /** 当前浏览的分类筛选（同时决定上传目标） */
 const filter = ref<'all' | ImageCategory>('all')
+/** 下方「预览」按钮打开的图片预览 */
+const previewItem = ref<ImageItem | null>(null)
 
 const CATEGORIES: Array<{ value: Exclude<ImageCategory, ''>; label: string }> = [
   { value: 'content', label: '内容图' },
@@ -123,6 +125,10 @@ function insertImage(item: ImageItem): void {
   emit('update:show', false)
 }
 
+function openPreview(item: ImageItem): void {
+  previewItem.value = item
+}
+
 function confirmDelete(item: ImageItem): void {
   dialog.warning({
     title: '删除图片',
@@ -184,13 +190,9 @@ function confirmDelete(item: ImageItem): void {
         />
         <div v-else class="gallery gallery--compact">
           <div v-for="img in filtered" :key="img.path" class="gallery-item">
-            <NImage
-              :src="api.imageUrl(img.path)"
-              :alt="img.name"
-              object-fit="cover"
-              lazy
-              class="thumb"
-            />
+            <button type="button" class="thumb-btn" :title="`点击选中：${img.name}`" @click="insertImage(img)">
+              <img :src="api.imageUrl(img.path)" :alt="img.name" loading="lazy" class="thumb-img" />
+            </button>
             <div class="meta">
               <div class="name" :title="img.name">{{ img.name }}</div>
               <div class="sub">
@@ -198,6 +200,7 @@ function confirmDelete(item: ImageItem): void {
                 {{ formatSize(img.size) }}
               </div>
               <div class="ops">
+                <NButton size="tiny" @click="openPreview(img)">预览</NButton>
                 <NButton size="tiny" type="primary" @click="insertImage(img)">选中</NButton>
                 <NButton size="tiny" type="error" tertiary @click="confirmDelete(img)">删除</NButton>
               </div>
@@ -207,18 +210,54 @@ function confirmDelete(item: ImageItem): void {
       </NSpin>
     </div>
   </NModal>
+
+  <NModal
+    :show="!!previewItem"
+    preset="card"
+    :title="previewItem?.name ?? '图片预览'"
+    style="width: auto; max-width: 92vw"
+    @update:show="(v: boolean) => { if (!v) previewItem = null }"
+  >
+    <img
+      v-if="previewItem"
+      :src="api.imageUrl(previewItem.path)"
+      :alt="previewItem.name"
+      class="preview-image"
+    />
+  </NModal>
 </template>
 
 <style scoped>
-.thumb {
+.thumb-btn {
+  display: block;
   width: 100%;
   height: 110px;
-  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: hidden;
+  cursor: pointer;
 }
-.thumb :deep(img) {
+.thumb-img {
   width: 100%;
   height: 110px;
   object-fit: cover;
+  display: block;
+  transition: transform 0.15s;
+}
+.thumb-btn:hover .thumb-img {
+  transform: scale(1.03);
+}
+.thumb-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.preview-image {
+  display: block;
+  max-width: 76vw;
+  max-height: 72vh;
+  object-fit: contain;
+  margin: 0 auto;
 }
 .meta {
   padding: 8px;

@@ -209,18 +209,19 @@ function clientSidebarFor(prefix: string): SidebarItem[] {
 
 async function tryPublish(p: PostSummary): Promise<void> {
   try {
-    const check = await api.publishCheck(p.relPath)
+    const check = await api.publishCheck({ relPath: p.relPath, columns: studio.config.columns })
     if (!check.applicable) {
-      message.info('该文章不适用于栏目发布（可能已在栏目页列表中）')
+      message.info(check.reason ?? '该文章不适用于栏目发布')
       return
     }
-    if (check.inList && check.sidebar.addedCount === 0) {
-      message.info('该文章已在栏目页文章列表中')
+    if (!check.needsPublish && check.sidebar.addedCount === 0) {
+      message.info('该文章已收录到栏目页与侧边栏，无需重复发布')
       return
     }
     const preview = await api.publishPreview({
       relPath: p.relPath,
-      sidebarExisting: clientSidebarFor(check.sidebar.prefix)
+      sidebarExisting: clientSidebarFor(check.sidebar.prefix),
+      columns: studio.config.columns
     })
     publishState.value = { show: true, relPath: p.relPath, preview, publishing: false }
   } catch (e) {
@@ -233,8 +234,16 @@ async function confirmPublish(): Promise<void> {
   if (!pv) return
   publishState.value.publishing = true
   try {
-    // 1. 栏目页文章列表（服务端自动备份 + 乐观锁）
-    const res = await api.publishApply({ relPath: publishState.value.relPath, indexBaseHash: pv.indexHash })
+    // 1. 栏目页文章列表（目标页 + 父栏目聚合页；服务端自动备份 + 多文件乐观锁）
+    const indexBaseHashes = Object.fromEntries(
+      (pv.indexWrites ?? []).map((w) => [w.relPath, w.hash])
+    )
+    const res = await api.publishApply({
+      relPath: publishState.value.relPath,
+      indexBaseHash: pv.indexHash,
+      indexBaseHashes,
+      columns: studio.config.columns
+    })
     // 2. 侧边栏收录（走配置保存流；已注入时直接应用，否则进页面底部「保存」按钮）
     let sidebarNote = ''
     if (pv.sidebar.addedCount > 0) {
@@ -265,7 +274,15 @@ async function confirmPublish(): Promise<void> {
     publishState.value.preview = null
     publishState.value.show = false
     const dirLabel = studio.config.columns?.[pv.dir]?.label ?? pv.dir
-    message.success(`已发布到「${dirLabel}」栏目${res.created ? '（已创建栏目页）' : ''}${sidebarNote}`, {
+    const indexNote =
+      res.indexWrites.length === 0
+        ? pv.autoList
+          ? ''
+          : '（已关闭自动列表，未修改栏目页）'
+        : res.created
+          ? '（已创建栏目页）'
+          : `（已更新 ${res.indexWrites.length} 个栏目页）`
+    message.success(`已发布到「${dirLabel}」栏目${indexNote}${sidebarNote}`, {
       duration: 6000
     })
     await refreshFiles()

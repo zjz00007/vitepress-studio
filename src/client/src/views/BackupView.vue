@@ -28,7 +28,7 @@ const latest = computed(() => (backups.value.length > 0 ? fmtTime(backups.value[
 async function restore(id: string): Promise<void> {
   dialog.warning({
     title: '回滚确认',
-    content: '回滚到该备份？当前状态会先自动备份，因此本次回滚仍可再次撤销。',
+    content: '回滚到该备份？当前状态会先自动备份，可再次撤销。',
     positiveText: '回滚',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -72,7 +72,7 @@ onMounted(loadBackups)
 
     <div class="card list-card mt16">
       <div class="toolbar">
-        <span class="small muted">每次写入配置 / 文件前自动备份，可在下方回滚</span>
+        <span class="small muted">每次写入前自动备份</span>
         <div class="spacer" />
         <NButton size="small" @click="loadBackups">刷新</NButton>
       </div>
@@ -109,7 +109,7 @@ onMounted(loadBackups)
         </table>
       </div>
       <div class="table-foot">
-        <div class="hint">回滚不会直接覆盖磁盘：回滚前会再对当前状态做一次备份，因此任何回滚都是可逆的。</div>
+        <div class="hint">回滚前会先备份当前状态，因此任何回滚都可撤销。</div>
       </div>
     </div>
   </div>

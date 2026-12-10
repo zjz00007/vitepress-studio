@@ -190,7 +190,7 @@ onBeforeUnmount(() => {
         <div class="wizard-logo">V</div>
         <div>
           <div class="wizard-title">VitePress Studio 初始化向导</div>
-          <div class="wizard-sub">未检测到 VitePress 项目 —— 我们将用官方命令帮你创建一个</div>
+          <div class="wizard-sub">未检测到 VitePress 项目，将用官方命令创建</div>
         </div>
       </div>
 
@@ -294,7 +294,7 @@ onBeforeUnmount(() => {
         <NAlert type="info" title="向导将依次执行以下命令" style="margin-bottom: 12px">
           <div v-for="c in plannedCommands" :key="c" class="mono cmd">{{ c }}</div>
         </NAlert>
-        <div class="small muted">安装依赖需要访问 npm registry，可能需要几十秒到几分钟。</div>
+        <div class="small muted">安装依赖可能需要几十秒到几分钟。</div>
         <div class="row" style="justify-content: flex-end; margin-top: 16px">
           <NButton size="small" @click="step = 'form'">上一步</NButton>
           <NButton type="primary" @click="startSetup">开始执行</NButton>
@@ -311,7 +311,7 @@ onBeforeUnmount(() => {
           <span class="run-spinner" aria-hidden="true"></span>
           <div class="run-banner-text">
             <div class="run-banner-title">正在执行「{{ phaseLabel[status?.phase ?? 'idle'] }}」，已耗时 {{ elapsedText }}</div>
-            <div class="run-banner-sub">安装依赖可能需要几分钟，请耐心等待，<b>切勿关闭或刷新本页面</b>。</div>
+            <div class="run-banner-sub">安装可能需要几分钟，<b>请勿关闭或刷新本页面</b>。</div>
           </div>
         </div>
         <div ref="logbox" class="logbox wizard-log">{{ (status?.logs ?? []).join('\n') || '等待输出…' }}</div>
@@ -326,8 +326,7 @@ onBeforeUnmount(() => {
         <div class="card-title">完成</div>
         <template v-if="recheckOk">
           <NAlert v-if="seeded?.changed" type="success" title="项目已就绪，配置已自动接管" style="margin-bottom: 12px">
-            已将脚手架的 {{ seeded.keys.join('、') }} 交给 Studio 管理并建立托管入口，进入后台即可直接改配置；
-            {{ seeded.attachMode === 'managed' ? '托管入口是独立包装文件' : '原生配置已加入 Studio 合并入口' }}，写前已备份，可随时回滚。
+            已将 {{ seeded.keys.join('、') }} 交给 Studio 管理，进入后台即可直接修改配置。写入前已自动备份。
           </NAlert>
           <NAlert v-else type="success" title="项目已就绪" style="margin-bottom: 12px">
             正在进入管理后台…（如未自动跳转请刷新页面）

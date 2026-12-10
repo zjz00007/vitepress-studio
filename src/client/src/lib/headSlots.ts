@@ -30,8 +30,19 @@ export type SlotId = 'favicon' | 'share' | 'script' | 'jsonld' | 'keywords' | 'o
 /** JSON-LD 结构化数据的 script type */
 export const JSONLD_TYPE = 'application/ld+json'
 
-/** 分享槽位真正托管的 key；其余 og:* / twitter:* 落到 other，仍可见可编辑 */
-const SHARE_KEYS = new Set(['og:image', 'twitter:image', 'twitter:card'])
+/**
+ * 分享槽位真正托管的 key；其余 og:* / twitter:* 落到 other，仍可见可编辑。
+ * og:image 的附属标签一起托管：换图 / 清图时宽高与 alt 必须跟着变，
+ * 留在 other 里会变成指向旧图的陈旧值。
+ */
+const SHARE_KEYS = new Set([
+  'og:image',
+  'twitter:image',
+  'twitter:card',
+  'og:image:width',
+  'og:image:height',
+  'og:image:alt'
+])
 
 /** 取属性对象（HeadConfig 第二元恒为对象） */
 export function attrsOf(entry: HeadConfig): Record<string, string> {
@@ -118,9 +129,12 @@ export interface ConflictItem {
 /**
  * VitePress 会依据 config 自动生成 <title> / meta description / viewport /
  * charset / generator。head 里再写一份：
- *  - description 在 SSR 时会顶掉默认值，但客户端 hydration 后又被改回
- *    siteData.description（app/composables/head.js），等于写了不生效；
- *  - viewport / charset / generator 同理属于重复标签。
+ *  - description 是**会生效的**：构建时 head 里有它就不自动生成（静态 HTML 照抄
+ *    手写值，内容为空 → 页面描述为空），客户端 hydration 才改回 siteData.description
+ *    （app/composables/head.js），所以「浏览器里看着正常、源码是空的」；
+ *  - viewport / charset / generator 属于重复标签，title 更会输出两个。
+ * 因此这类条目按冲突提示用户移除，保存时另会丢弃空的 description（见服务端
+ * stripEmptyDescriptionMeta）。
  */
 export function findConflicts(head: HeadConfig[]): ConflictItem[] {
   const out: ConflictItem[] = []

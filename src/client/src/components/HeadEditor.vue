@@ -6,13 +6,11 @@ import { api } from '../api'
 import ImageManagerModal from './ImageManagerModal.vue'
 import {
   attrsOf,
-  detectTrackingIds,
   findConflicts,
   parseJsonLd,
   parseScriptSnippets,
   partition,
   replaceSlot,
-  replaceTrackingId,
   serializeJsonLd,
   serializeScripts,
   slotOf,
@@ -75,7 +73,7 @@ function hasScheme(v: string): boolean {
 
 function removeConflicts(): void {
   const hit = new Set(conflicts.value.map((c) => c.index))
-  confirmDelete(`将移除 ${conflicts.value.map((c) => c.label).join('、')}（这些标签由 VitePress 自动生成，重复配置不会生效）。`, () => {
+  confirmDelete(`将移除 ${conflicts.value.map((c) => c.label).join('、')}（这些标签由 VitePress 自动生成，留着手写的副本会顶掉自动生成的值；description 内容为空时页面描述会直接变成空）。`, () => {
     commit(head.value.filter((_, i) => !hit.has(i)))
   })
 }
@@ -115,7 +113,7 @@ function shareValue(kind: 'property' | 'name', key: string): string {
 }
 const ogImage = computed(() => shareValue('property', 'og:image'))
 
-function setShareImage(raw: string): void {
+async function setShareImage(raw: string): Promise<void> {
   const v = raw.trim()
   const abs = v ? (hasScheme(v) ? v : toAbsolute(withBase(v, base()), siteUrl.value)) : ''
   const list: HeadConfig[] = []
@@ -124,8 +122,27 @@ function setShareImage(raw: string): void {
     list.push(['meta', { name: 'twitter:image', content: abs }])
     // 有配图用大图卡片；标题与描述由平台回退到 <title> / meta description
     list.push(['meta', { name: 'twitter:card', content: 'summary_large_image' }])
+    // alt 用站点标题：分享出去的图要有文字替代
+    const alt = String(studio.config.title ?? '').trim()
+    if (alt) list.push(['meta', { property: 'og:image:alt', content: alt }])
+    // 真实宽高：微信 / Facebook 据此判定大图与裁切比例，读不到就只留 og:image
+    const size = await imageSize(abs)
+    if (size) {
+      list.push(['meta', { property: 'og:image:width', content: String(size.width) }])
+      list.push(['meta', { property: 'og:image:height', content: String(size.height) }])
+    }
   }
   setSlot('share', list)
+}
+
+/** 读图片真实尺寸（分享图选定时调用一次；失败返回 null，不阻塞写入） */
+function imageSize(src: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })
+    img.onerror = () => resolve(null)
+    img.src = src
+  })
 }
 /** og:image 相对地址 → 补全为完整地址 */
 function fixShareImage(): void {
@@ -175,27 +192,6 @@ function writeScripts(text: string, normalize = false): void {
 function onScriptInput(v: string): void {
   scriptText.value = v
   writeScripts(v)
-}
-
-const tracked = computed(() => detectTrackingIds(scriptText.value))
-
-const idDrafts = ref<Record<string, string>>({})
-function idKey(kind: string, id: string): string {
-  return `${kind}:${id}`
-}
-function idValue(kind: 'gtag' | 'baidu', id: string): string {
-  return idDrafts.value[idKey(kind, id)] ?? id
-}
-function onIdInput(kind: 'gtag' | 'baidu', id: string, v: string): void {
-  idDrafts.value[idKey(kind, id)] = v
-}
-function commitId(kind: 'gtag' | 'baidu', oldId: string): void {
-  const key = idKey(kind, oldId)
-  const next = (idDrafts.value[key] ?? '').trim()
-  delete idDrafts.value[key]
-  if (!next || next === oldId) return
-  scriptText.value = replaceTrackingId(scriptText.value, kind, oldId, next)
-  writeScripts(scriptText.value, true)
 }
 
 // ---------- 结构化数据 JSON-LD（与统计脚本分开：这是数据不是脚本） ----------
@@ -255,7 +251,7 @@ function onImagePicked(url: string): void {
     </div> -->
 
     <div v-if="conflicts.length" class="conflict-bar">
-      <span>检测到重复配置：{{ conflicts.map((c) => c.label).join('、') }} —— 与自动生成的标签冲突，实际不会生效。</span>
+      <span>检测到重复配置：{{ conflicts.map((c) => c.label).join('、') }} —— 这些标签由 VitePress 自动生成，手写的副本会顶掉它，建议移除。</span>
       <button type="button" class="link" @click="removeConflicts">移除重复项</button>
     </div>
 
@@ -327,33 +323,6 @@ function onImagePicked(url: string): void {
             placeholder="从统计平台整段复制 <script>…</script> 粘贴到这里，可一次粘多段；不带标签的按内联脚本处理。"
             @update:value="(v: string) => onScriptInput(v)"
           />
-
-          <div v-if="tracked.gtag.length || tracked.baidu.length" class="track-list">
-            <div v-for="id in tracked.gtag" :key="'g-' + id" class="track-row">
-              <span class="kind-badge">Google Analytics</span>
-              <NInput
-                size="small"
-                class="track-id"
-                :value="idValue('gtag', id)"
-                placeholder="G-XXXXXXX"
-                @update:value="(v: string) => onIdInput('gtag', id, v)"
-                @blur="commitId('gtag', id)"
-              />
-              <span class="f-note">改这里会同时更新加载器与配置两处</span>
-            </div>
-            <div v-for="id in tracked.baidu" :key="'b-' + id" class="track-row">
-              <span class="kind-badge baidu">百度统计</span>
-              <NInput
-                size="small"
-                class="track-id"
-                :value="idValue('baidu', id)"
-                placeholder="hm.js? 后面的 ID"
-                @update:value="(v: string) => onIdInput('baidu', id, v)"
-                @blur="commitId('baidu', id)"
-              />
-              <span class="f-note">改这里会同步更新统计代码</span>
-            </div>
-          </div>
         </div>
       </NFormItem>
 
@@ -538,46 +507,10 @@ function onImagePicked(url: string): void {
   font-size: 12.5px;
   line-height: 1.6;
 }
-.track-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border2);
-}
-.track-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.track-id {
-  width: 220px;
-  flex-shrink: 0;
-}
-.kind-badge {
-  display: inline-block;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11.5px;
-  line-height: 1.4;
-  background: var(--primary-soft);
-  color: var(--primary-active);
-  flex-shrink: 0;
-}
-.kind-badge.baidu {
-  background: #eaf2ff;
-  color: #1d5fd1;
-}
 
 @media (max-width: 760px) {
   .slot-body {
     flex-wrap: wrap;
-  }
-  .track-row {
-    flex-wrap: wrap;
-  }
-  .track-id {
-    width: 100%;
   }
 }
 </style>

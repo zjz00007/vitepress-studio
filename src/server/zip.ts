@@ -2,6 +2,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 
+/**
+ * Content-Disposition 附件文件名：ASCII 兜底 + RFC 5987 的 `filename*=UTF-8''…`。
+ * 项目目录名可能是中文，裸塞进 filename 会让部分浏览器/代理拿到乱码或直接丢弃头。
+ */
+export function attachmentDisposition(filename: string): string {
+  const ascii = filename.replace(/[^\u0020-\u007e]/g, '_').replace(/["\\]/g, '_')
+  const star = encodeURIComponent(filename).replace(
+    /['()*]/g,
+    (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()
+  )
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${star}`
+}
+
 export interface ZipResult {
   /** 打包的文件数 */
   files: number

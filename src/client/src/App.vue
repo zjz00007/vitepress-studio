@@ -16,6 +16,8 @@ import { discardChanges, loadAll, markDirty, onSaved, refreshProject, useStudio,
 import { api, ApiError } from './api'
 import { reportSmoke } from './lib/smoke'
 import type { DiffEntry } from '../../shared/types'
+import { collectUnavailableFeatures } from '../../shared/features'
+import type { FeatureContext } from '../../shared/features'
 
 // 菜单视图按需加载：首屏只加载概览页，其余视图进入时再下载对应 chunk。
 const SiteConfigView = defineAsyncComponent(() => import('./views/SiteConfigView.vue'))
@@ -28,6 +30,7 @@ const ContentView = defineAsyncComponent(() => import('./views/ContentView.vue')
 const ColumnView = defineAsyncComponent(() => import('./views/ColumnView.vue'))
 const PostEditorView = defineAsyncComponent(() => import('./views/PostEditorView.vue'))
 const ThemeView = defineAsyncComponent(() => import('./views/ThemeView.vue'))
+const FeaturesView = defineAsyncComponent(() => import('./views/FeaturesView.vue'))
 const BuildView = defineAsyncComponent(() => import('./views/BuildView.vue'))
 const DiffPreviewModal = defineAsyncComponent(() => import('./components/DiffPreviewModal.vue'))
 
@@ -63,6 +66,7 @@ const icons: Record<string, string> = {
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
   columns: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="8" y1="13" x2="16" y2="13"/>',
   layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/>',
+  extensions: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v0a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/>',
   menu: '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/>',
@@ -101,7 +105,8 @@ const menuGroups: MenuGroup[] = [
     items: [
       { key: 'site', label: '站点配置', icon: icons.settings },
       { key: 'nav', label: '导航配置', icon: icons.menu },
-      { key: 'theme', label: '主题管理', icon: icons.layout }
+      { key: 'theme', label: '主题管理', icon: icons.layout },
+      { key: 'features', label: '功能扩展', icon: icons.extensions }
     ]
   },
   {
@@ -123,6 +128,7 @@ const viewMap: Record<string, Component> = {
   content: ContentView,
   'post-editor': PostEditorView,
   theme: ThemeView,
+  features: FeaturesView,
   media: MediaView,
   build: BuildView,
   deploy: DeployView,
@@ -132,16 +138,17 @@ const viewMap: Record<string, Component> = {
 
 const viewMeta: Record<string, { title: string; desc: string }> = {
   project: { title: '项目概览', desc: '站点状态与常用操作入口' },
-  content: { title: '内容管理', desc: '文章列表、新增、编辑与发布（CMS 模式）' },
-  columns: { title: '栏目管理', desc: '以传统 CMS 方式创建栏目、绑定中文栏目名' },
-  theme: { title: '主题管理', desc: '主题外观与配色、官方首页、首页区块、富页脚（备案信息）' },
-  media: { title: '媒体资源', desc: '统一管理站点图片，支持分类与引用路径复制' },
-  site: { title: '站点配置', desc: '全局站点参数与主题行为，修改后需保存确认' },
-  nav: { title: '导航配置', desc: '管理顶部导航与各栏目侧边栏，拖拽调整顺序' },
+  content: { title: '内容管理', desc: '文章列表、新增、编辑与发布' },
+  columns: { title: '栏目管理', desc: '创建栏目并绑定中文名' },
+  theme: { title: '主题管理', desc: '主题外观与官方首页配置' },
+  features: { title: '功能扩展', desc: '首页区块、价格方案、富页脚、广告位与构建增强' },
+  media: { title: '媒体资源', desc: '统一管理站点图片，支持分类与复制引用路径' },
+  site: { title: '站点配置', desc: '全局站点参数' },
+  nav: { title: '导航配置', desc: '管理顶部导航与各栏目侧边栏' },
   build: { title: '构建发布', desc: '静态构建、产物统计与日志' },
-  deploy: { title: '部署配置', desc: '生成 GitHub Pages / Vercel / Netlify 部署配置，FTP 发布指引' },
+  deploy: { title: '部署配置', desc: '生成部署配置与 FTP 发布指引' },
   backup: { title: '备份管理', desc: '写入前自动备份，支持一键回滚' },
-  diagnostics: { title: '项目诊断', desc: '扫描失效链接、SEO 完整性与 Frontmatter 规范性问题' },
+  diagnostics: { title: '项目诊断', desc: '扫描失效链接与配置问题' },
   'post-editor': { title: '编辑文章', desc: '' }
 }
 
@@ -208,11 +215,12 @@ interface SaveFlowState {
   attachMode: AttachChoice
   injectContent: string | null
   injectReason: string | null
-  managedContent: string | null
   managedTarget: string | null
   managedRevertContent: string | null
   /** 写盘 + 冒烟构建进行中（约 10~30s）：锁住确认按钮 */
   saving: boolean
+  /** 保存前提示：已启用但当前不会生效的功能 / 主题文件 skipped 原因 */
+  warnings: string[]
 }
 
 const saveFlow = ref<SaveFlowState>({
@@ -223,11 +231,21 @@ const saveFlow = ref<SaveFlowState>({
   attachMode: 'none',
   injectContent: null,
   injectReason: null,
-  managedContent: null,
   managedTarget: null,
   managedRevertContent: null,
-  saving: false
+  saving: false,
+  warnings: []
 })
+
+/** 当前项目状态 → 功能适用性上下文（与 FeaturesView 共用 shared/features 判据） */
+function currentFeatureCtx(): FeatureContext {
+  return {
+    themeState: studio.project?.themeState ?? 'free',
+    themeComposeAvailable: studio.project?.themeComposeAvailable === true,
+    compose: studio.config.theme?.compose === true,
+    attachMode: studio.attachMode
+  }
+}
 
 async function prepareInjectPreview(): Promise<void> {
   try {
@@ -267,7 +285,6 @@ async function openSaveFlow(): Promise<void> {
     saveFlow.value.attachMode = 'none'
     saveFlow.value.injectContent = null
     saveFlow.value.injectReason = null
-    saveFlow.value.managedContent = null
     saveFlow.value.managedTarget = null
     saveFlow.value.managedRevertContent = null
     if (studio.attachMode === 'none' && studio.project?.configRelPath) {
@@ -276,7 +293,6 @@ async function openSaveFlow(): Promise<void> {
           const mp = await api.managedPreview()
           if (mp.canManage && mp.wrapperContent) {
             saveFlow.value.attachMode = 'managed'
-            saveFlow.value.managedContent = mp.wrapperContent
             saveFlow.value.managedTarget = mp.targetPath ?? null
             saveFlow.value.managedRevertContent = mp.revertContent ?? null
           } else {
@@ -289,6 +305,14 @@ async function openSaveFlow(): Promise<void> {
         await prepareInjectPreview()
       }
     }
+
+    // 保存前提示：已启用但当前载体不可用的功能；本次保存若能顺带启用托管，则按托管计
+    const ctx = currentFeatureCtx()
+    if (studio.attachMode === 'none' && saveFlow.value.attachMode === 'managed') ctx.attachMode = 'managed'
+    const issues = collectUnavailableFeatures(cleanConfig(studio.config), ctx)
+    const warnings = issues.map((it) => `${it.name}：${it.reason}`)
+    if (!warnings.length && preview.themeSummary?.skipped) warnings.push(preview.themeSummary.skipped)
+    saveFlow.value.warnings = warnings
 
     saveFlow.value.visible = true
   } catch (e) {
@@ -323,6 +347,10 @@ async function confirmSave(attach: AttachChoice): Promise<void> {
         sr.note
     )
     if (sr.alert) dialog.error(sr.alert)
+    // 主题文件未同步（custom 未融合 / 入口冲突等）：保存成功但功能不会生效，必须说清楚
+    if (res.theme?.skipped) {
+      message.warning(`配置已保存，但主题文件未同步：${res.theme.skipped}`, { duration: 10000 })
+    }
     if (attach === 'inject') {
       message.info('后续修改将只写入 studio.config.json，不再触碰 config.mts', { duration: 6000 })
     }
@@ -441,7 +469,14 @@ function goMenu(key: string): void {
         </button>
 
         <!-- ===================== 主区 ===================== -->
-        <main class="app-main" id="main" :class="{ 'app-main--fill': studio.activeMenu === 'post-editor' }">
+        <main
+          class="app-main"
+          id="main"
+          :class="{
+            'app-main--fill': studio.activeMenu === 'post-editor',
+            'app-main--overview': studio.activeMenu === 'project'
+          }"
+        >
           <template v-if="!studio.loading && studio.loaded && !studio.error">
             <!-- 独立编辑页隐藏页头，编辑器占满内容区；媒体页的上传按钮在 page-actions，由视图自行渲染页头 -->
             <div v-if="studio.activeMenu !== 'post-editor' && studio.activeMenu !== 'media'" class="page-head">
@@ -463,10 +498,9 @@ function goMenu(key: string): void {
       :diff="saveFlow.diff"
       :files="saveFlow.files"
       :conflict="saveFlow.conflict"
+      :warnings="saveFlow.warnings"
       :attach-mode="saveFlow.attachMode"
-      :inject-content="saveFlow.injectContent"
       :inject-reason="saveFlow.injectReason"
-      :managed-content="saveFlow.managedContent"
       :managed-target="saveFlow.managedTarget"
       :managed-revert="!!saveFlow.managedRevertContent"
       :busy="saveFlow.saving"
