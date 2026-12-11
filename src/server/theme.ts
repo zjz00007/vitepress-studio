@@ -4,7 +4,7 @@
  * 原理：项目无自定义主题时（.vitepress/theme/ 不存在或仅含 Studio 生成文件），
  * Studio 按 studio.config.json 的 theme 字段生成主题文件全集：
  *   theme/index.mts（extends DefaultTheme）
- *   + theme/studio/{StudioLayout,HomeBlocks,StudioPricing,StudioFooter,StudioAds}.vue
+ *   + theme/studio/{StudioLayout,StudioHome,HomeBlock,StudioPricing,StudioFooter,StudioAds}.vue
  *   + theme/studio/theme-data.mjs（config.features 中页脚/区块/价格方案/广告派生的纯数据）
  *   + theme/studio/palette.css（buildPaletteCss 派生的色阶）
  *   + theme/studio/studio.css（区块/价格方案/页脚静态样式）
@@ -26,6 +26,9 @@ import path from 'node:path'
 import type { BackupManager } from './backup.js'
 import type { StudioConfig, ThemeSyncResult } from '../shared/types.js'
 import { buildPaletteCss } from '../shared/colorScale.js'
+import { resolveFeatureState } from '../shared/features.js'
+import type { FeatureId } from '../shared/features.js'
+import { homeOrderOf } from '../shared/homeLayout.js'
 import { effectiveBrand } from '../shared/themePresets.js'
 
 /** 生成文件首行标记：识别 Studio 产物（可安全覆盖/删除） */
@@ -191,44 +194,10 @@ function comment(ext: string): string {
   return `// ⚠️ ${THEME_MARKER} — 由 VitePress Studio 主题管理自动生成，请勿手改；删除即脱离。`
 }
 
-const STUDIO_LAYOUT_VUE = (
+const HOME_BLOCK_VUE = (
   `${comment('.vue')}
 <script setup lang="ts">
-import DefaultTheme from 'vitepress/theme'
-import { useData } from 'vitepress'
-import HomeBlocks from './HomeBlocks.vue'
-import StudioPricing from './StudioPricing.vue'
-import StudioFooter from './StudioFooter.vue'
-import StudioAds from './StudioAds.vue'
-import themeData from './theme-data.mjs'
-
-const { Layout } = DefaultTheme
-const { frontmatter } = useData()
-</script>
-
-<template>
-  <Layout>
-    <template #home-features-after>
-      <HomeBlocks :blocks="themeData.homeBlocks" />
-      <StudioPricing v-if="themeData.pricing" :pricing="themeData.pricing" />
-    </template>
-    <!-- 自定义广告位在原生 Carbon Ads 卡片之前（VPDocAside 的 #aside-ads-before 插槽） -->
-    <template #aside-ads-before>
-      <StudioAds :items="themeData.ads" />
-    </template>
-    <template #layout-bottom>
-      <!-- 文档页带侧边栏时官方页脚本就隐藏，Studio 富页脚也只在首页出现 -->
-      <StudioFooter v-if="themeData.footer && frontmatter.layout === 'home'" :footer="themeData.footer" />
-    </template>
-  </Layout>
-</template>
-`
-)
-
-const HOME_BLOCKS_VUE = (
-  `${comment('.vue')}
-<script setup lang="ts">
-defineProps<{ blocks: any[] }>()
+defineProps<{ block: any }>()
 
 function isExternal(link?: string): boolean {
   return !!link && /^https?:\\/\\//i.test(link)
@@ -254,72 +223,68 @@ function padIndex(i: number): string {
 </script>
 
 <template>
-  <div v-if="blocks && blocks.length" class="studio-home-blocks">
-   <div class="studio-home-blocks-inner">
-    <section v-for="(b, i) in blocks" :key="i" class="studio-block" :class="'studio-block--' + b.type">
-      <div v-if="b.type === 'cta'" class="studio-cta">
-        <div class="studio-cta-content">
-          <h2 class="studio-cta-title">{{ b.title }}</h2>
-          <p v-if="b.description" class="studio-cta-desc">{{ b.description }}</p>
-          <div v-if="(b.primaryText && b.primaryLink) || (b.secondaryText && b.secondaryLink)" class="studio-cta-actions">
-            <a
-              v-if="b.primaryText && b.primaryLink"
-              class="studio-cta-btn studio-cta-btn--brand"
-              :href="b.primaryLink"
-              :target="isExternal(b.primaryLink) ? '_blank' : undefined"
-            ><span>{{ b.primaryText }}</span></a>
-            <a
-              v-if="b.secondaryText && b.secondaryLink"
-              class="studio-cta-btn"
-              :href="b.secondaryLink"
-              :target="isExternal(b.secondaryLink) ? '_blank' : undefined"
-            >{{ b.secondaryText }}</a>
-          </div>
+  <section v-if="block" class="studio-block" :class="'studio-block--' + block.type">
+    <div v-if="block.type === 'cta'" class="studio-cta">
+      <div class="studio-cta-content">
+        <h2 class="studio-cta-title">{{ block.title }}</h2>
+        <p v-if="block.description" class="studio-cta-desc">{{ block.description }}</p>
+        <div v-if="(block.primaryText && block.primaryLink) || (block.secondaryText && block.secondaryLink)" class="studio-cta-actions">
+          <a
+            v-if="block.primaryText && block.primaryLink"
+            class="studio-cta-btn studio-cta-btn--brand"
+            :href="block.primaryLink"
+            :target="isExternal(block.primaryLink) ? '_blank' : undefined"
+          ><span>{{ block.primaryText }}</span></a>
+          <a
+            v-if="block.secondaryText && block.secondaryLink"
+            class="studio-cta-btn"
+            :href="block.secondaryLink"
+            :target="isExternal(block.secondaryLink) ? '_blank' : undefined"
+          >{{ block.secondaryText }}</a>
         </div>
       </div>
-      <div v-else-if="b.type === 'cards'" class="studio-cards">
-        <h2 v-if="b.title" class="studio-block-title">{{ b.title }}</h2>
-        <div class="studio-cards-grid" :class="'studio-cards-grid--' + gridCols(b.items)">
-          <component
-            :is="c.link ? 'a' : 'div'"
-            v-for="(c, ci) in b.items || []"
-            :key="ci"
-            class="studio-card"
-            :href="c.link || undefined"
-            :target="isExternal(c.link) ? '_blank' : undefined"
-          >
-            <span v-if="c.icon" class="studio-card-icon">
-              <img v-if="isImageIcon(c.icon)" :src="c.icon" alt="" />
-              <span v-else class="studio-card-emoji">{{ c.icon }}</span>
-            </span>
-            <span class="studio-card-body">
-              <span class="studio-card-index">{{ padIndex(ci) }}</span>
-              <h3 class="studio-card-title">{{ c.title }}</h3>
-              <p v-if="c.details" class="studio-card-details">{{ c.details }}</p>
-            </span>
-          </component>
-        </div>
+    </div>
+    <div v-else-if="block.type === 'cards'" class="studio-cards">
+      <h2 v-if="block.title" class="studio-block-title">{{ block.title }}</h2>
+      <div class="studio-cards-grid" :class="'studio-cards-grid--' + gridCols(block.items)">
+        <component
+          :is="c.link ? 'a' : 'div'"
+          v-for="(c, ci) in block.items || []"
+          :key="ci"
+          class="studio-card"
+          :href="c.link || undefined"
+          :target="isExternal(c.link) ? '_blank' : undefined"
+        >
+          <span v-if="c.icon" class="studio-card-icon">
+            <img v-if="isImageIcon(c.icon)" :src="c.icon" alt="" />
+            <span v-else class="studio-card-emoji">{{ c.icon }}</span>
+          </span>
+          <span class="studio-card-body">
+            <span class="studio-card-index">{{ padIndex(ci) }}</span>
+            <h3 class="studio-card-title">{{ c.title }}</h3>
+            <p v-if="c.details" class="studio-card-details">{{ c.details }}</p>
+          </span>
+        </component>
       </div>
-      <div v-else-if="b.type === 'gallery'" class="studio-gallery">
-        <h2 v-if="b.title" class="studio-block-title">{{ b.title }}</h2>
-        <div class="studio-gallery-grid">
-          <component
-            :is="g.link ? 'a' : 'div'"
-            v-for="(g, gi) in b.items || []"
-            :key="gi"
-            class="studio-gallery-item"
-            :href="g.link || undefined"
-            :target="isExternal(g.link) ? '_blank' : undefined"
-          >
-            <img :src="g.image" :alt="g.alt || ''" loading="lazy" />
-            <span v-if="g.alt" class="studio-gallery-caption">{{ g.alt }}</span>
-            <span v-if="g.link" class="studio-gallery-arrow" aria-hidden="true">→</span>
-          </component>
-        </div>
+    </div>
+    <div v-else-if="block.type === 'gallery'" class="studio-gallery">
+      <h2 v-if="block.title" class="studio-block-title">{{ block.title }}</h2>
+      <div class="studio-gallery-grid">
+        <component
+          :is="g.link ? 'a' : 'div'"
+          v-for="(g, gi) in block.items || []"
+          :key="gi"
+          class="studio-gallery-item"
+          :href="g.link || undefined"
+          :target="isExternal(g.link) ? '_blank' : undefined"
+        >
+          <img :src="g.image" :alt="g.alt || ''" loading="lazy" />
+          <span v-if="g.alt" class="studio-gallery-caption">{{ g.alt }}</span>
+          <span v-if="g.link" class="studio-gallery-arrow" aria-hidden="true">→</span>
+        </component>
       </div>
-    </section>
-   </div>
-  </div>
+    </div>
+  </section>
 </template>
 `
 )
@@ -343,56 +308,86 @@ function isImageIcon(icon?: string): boolean {
 
 <template>
   <section v-if="pricing && pricing.plans && pricing.plans.length" class="studio-pricing">
-    <div class="studio-pricing-inner">
-      <header v-if="pricing.title || pricing.description" class="studio-pricing-head">
-        <h2 v-if="pricing.title" class="studio-pricing-title">{{ pricing.title }}</h2>
-        <p v-if="pricing.description" class="studio-pricing-desc">{{ pricing.description }}</p>
-      </header>
-      <div class="studio-pricing-grid">
-        <article
-          v-for="(plan, pi) in pricing.plans"
-          :key="pi"
-          class="studio-plan"
-          :class="{ 'studio-plan--recommended': plan.recommended }"
-        >
-          <span v-if="plan.recommended" class="studio-plan-badge">{{ plan.recommendedText || '推荐' }}</span>
-          <div class="studio-plan-head">
-            <span v-if="plan.icon" class="studio-plan-icon">
-              <img v-if="isImageIcon(plan.icon)" :src="plan.icon" alt="" />
-              <span v-else>{{ plan.icon }}</span>
-            </span>
-            <h3 class="studio-plan-name">{{ plan.name }}</h3>
-          </div>
-          <p v-if="plan.description" class="studio-plan-desc">{{ plan.description }}</p>
-          <div v-if="plan.price" class="studio-plan-price">
-            <span class="studio-plan-amount">{{ plan.price }}</span>
-            <span v-if="plan.priceSuffix" class="studio-plan-suffix">{{ plan.priceSuffix }}</span>
-          </div>
-          <p v-if="plan.note" class="studio-plan-note">{{ plan.note }}</p>
-          <component
-            :is="plan.buttonLink ? 'a' : 'span'"
-            v-if="plan.buttonText"
-            class="studio-plan-action"
-            :href="plan.buttonLink || undefined"
-            :target="isExternal(plan.buttonLink) ? '_blank' : undefined"
-            :rel="isExternal(plan.buttonLink) ? 'noopener noreferrer' : undefined"
-          >{{ plan.buttonText }}</component>
-          <div class="studio-plan-divider" />
-          <ul v-if="plan.features && plan.features.length" class="studio-plan-features">
-            <li
-              v-for="(item, fi) in plan.features"
-              :key="fi"
-              class="studio-plan-feature"
-              :class="{ excluded: item.included === false }"
-            >
-              <span class="studio-plan-feature-mark" aria-hidden="true">{{ item.included === false ? '−' : '✓' }}</span>
-              <span>{{ item.text }}</span>
-            </li>
-          </ul>
-        </article>
-      </div>
+    <header v-if="pricing.title || pricing.description" class="studio-pricing-head">
+      <h2 v-if="pricing.title" class="studio-pricing-title">{{ pricing.title }}</h2>
+      <p v-if="pricing.description" class="studio-pricing-desc">{{ pricing.description }}</p>
+    </header>
+    <div class="studio-pricing-grid">
+      <article
+        v-for="(plan, pi) in pricing.plans"
+        :key="pi"
+        class="studio-plan"
+        :class="{ 'studio-plan--recommended': plan.recommended }"
+      >
+        <span v-if="plan.recommended" class="studio-plan-badge">{{ plan.recommendedText || '推荐' }}</span>
+        <div class="studio-plan-head">
+          <span v-if="plan.icon" class="studio-plan-icon">
+            <img v-if="isImageIcon(plan.icon)" :src="plan.icon" alt="" />
+            <span v-else>{{ plan.icon }}</span>
+          </span>
+          <h3 class="studio-plan-name">{{ plan.name }}</h3>
+        </div>
+        <p v-if="plan.description" class="studio-plan-desc">{{ plan.description }}</p>
+        <div v-if="plan.price" class="studio-plan-price">
+          <span class="studio-plan-amount">{{ plan.price }}</span>
+          <span v-if="plan.priceSuffix" class="studio-plan-suffix">{{ plan.priceSuffix }}</span>
+        </div>
+        <p v-if="plan.note" class="studio-plan-note">{{ plan.note }}</p>
+        <component
+          :is="plan.buttonLink ? 'a' : 'span'"
+          v-if="plan.buttonText"
+          class="studio-plan-action"
+          :href="plan.buttonLink || undefined"
+          :target="isExternal(plan.buttonLink) ? '_blank' : undefined"
+          :rel="isExternal(plan.buttonLink) ? 'noopener noreferrer' : undefined"
+        >{{ plan.buttonText }}</component>
+        <div class="studio-plan-divider" />
+        <ul v-if="plan.features && plan.features.length" class="studio-plan-features">
+          <li
+            v-for="(item, fi) in plan.features"
+            :key="fi"
+            class="studio-plan-feature"
+            :class="{ excluded: item.included === false }"
+          >
+            <span class="studio-plan-feature-mark" aria-hidden="true">{{ item.included === false ? '−' : '✓' }}</span>
+            <span>{{ item.text }}</span>
+          </li>
+        </ul>
+      </article>
     </div>
   </section>
+</template>
+`
+)
+
+/**
+ * 首页 Studio 区块的统一渲染入口：按 themeData.homeOrder 动态排列
+ * CTA / 卡片组 / 图片墙 / 价格方案。四个组件共享同一内容列（见 studio.css），
+ * 所以这里只负责顺序，版心与间距由 .studio-home-sections / 各区块自己提供。
+ */
+const STUDIO_HOME_VUE = (
+  `${comment('.vue')}
+<script setup lang="ts">
+import HomeBlock from './HomeBlock.vue'
+import StudioPricing from './StudioPricing.vue'
+
+const props = defineProps<{ order: any[]; blocks: any[]; pricing: any }>()
+
+// 同一类型可能存在历史多组配置：全部渲染在该类型的位置，保持旧行为
+function blocksOf(type: string): any[] {
+  return Array.isArray(props.blocks) ? props.blocks.filter((b) => b && b.type === type) : []
+}
+</script>
+
+<template>
+  <div v-if="(blocks && blocks.length) || pricing" class="studio-home-sections">
+    <div class="studio-home-sections-inner">
+      <template v-for="id in order" :key="id">
+        <HomeBlock v-for="(b, i) in blocksOf(id)" :key="id + '-' + i" :block="b" />
+        <StudioPricing v-if="id === 'pricing' && pricing" :pricing="pricing" />
+      </template>
+    </div>
+  </div>
 </template>
 `
 )
@@ -518,11 +513,11 @@ const STUDIO_CSS = (
   `${comment('.css')}
 /* ---------- Studio 首页区块 ---------- */
 /* 与官方 VPHero / VPFeatures 完全相同的几何：外层留白 24/48/64，内层 1152 居中。
-   旧版把 24px 塞在 1152 内，实际内容仅 1104px，且小屏留白与官方不齐。 */
-.studio-home-blocks { padding: 0 24px; }
-@media (min-width: 640px) { .studio-home-blocks { padding: 0 48px; } }
-@media (min-width: 960px) { .studio-home-blocks { padding: 0 64px; } }
-.studio-home-blocks-inner { max-width: 1152px; margin: 0 auto; }
+   CTA / 卡片组 / 图片墙 / 价格方案共用这一个版心，排序变化不会改变左右边缘。 */
+.studio-home-sections { padding: 0 24px; }
+@media (min-width: 640px) { .studio-home-sections { padding: 0 48px; } }
+@media (min-width: 960px) { .studio-home-sections { padding: 0 64px; } }
+.studio-home-sections-inner { max-width: 1152px; margin: 0 auto; }
 .studio-block { margin-top: 56px; }
 @media (min-width: 768px) { .studio-block { margin-top: 72px; } }
 
@@ -782,12 +777,9 @@ const STUDIO_CSS = (
 }
 
 /* ---------- Studio 价格方案 ---------- */
-/* 与首页区块/官方 hero 共用同一内容列：外层 24/48/64，内层 1152 */
-.studio-pricing { padding: 0 24px; margin-top: 56px; }
-@media (min-width: 640px) { .studio-pricing { padding: 0 48px; } }
-@media (min-width: 960px) { .studio-pricing { padding: 0 64px; } }
+/* 版心由外层 .studio-home-sections 统一提供，这里只负责与其它区块一致的纵向间距 */
+.studio-pricing { margin-top: 56px; }
 @media (min-width: 768px) { .studio-pricing { margin-top: 72px; } }
-.studio-pricing-inner { max-width: 1152px; margin: 0 auto; }
 .studio-pricing-head { max-width: 760px; margin: 0 auto 40px; text-align: center; }
 .studio-pricing-title {
   font-size: 28px;
@@ -1034,6 +1026,96 @@ a.studio-ad-card:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline
 )
 
 /**
+ * 生成态主题的「布局部件」登记表。
+ * 新增一个页面内容类功能只需要加一条：组件源码 + 布局插槽 + 模板行。
+ * StudioLayout.vue、落盘文件清单（addLayoutFiles）都从这里派生，
+ * 不再需要同时改「常量 + 落盘列表 + 布局 import + 布局插槽」四处（漏一处就静默不渲染）。
+ */
+interface ThemeWidget {
+  /** theme/studio/ 下的组件文件名 */
+  file: string
+  /** 组件源码（首行注释由 comment('.vue') 统一生成） */
+  content: string
+  /** 布局中的 import 名 */
+  importName: string
+  /** 布局插槽（DefaultTheme Layout 的具名插槽） */
+  slot: 'home-features-after' | 'aside-ads-before' | 'layout-bottom'
+  /** 插槽中的模板行（单行；条件渲染写在行内，便于新增时只看这一处） */
+  line: string
+  /** 插槽前的说明注释（可选） */
+  note?: string
+}
+
+const THEME_WIDGETS: readonly ThemeWidget[] = [
+  {
+    file: 'StudioHome.vue',
+    content: STUDIO_HOME_VUE,
+    importName: 'StudioHome',
+    slot: 'home-features-after',
+    line: '<StudioHome :order="themeData.homeOrder" :blocks="themeData.homeBlocks" :pricing="themeData.pricing" />',
+    note: '首页区块按 features.homeOrder 排序（CTA / 卡片组 / 图片墙 / 价格方案）'
+  },
+  {
+    file: 'StudioAds.vue',
+    content: STUDIO_ADS_VUE,
+    importName: 'StudioAds',
+    slot: 'aside-ads-before',
+    line: '<StudioAds :items="themeData.ads" />',
+    note: '自定义广告位在原生 Carbon Ads 卡片之前（VPDocAside 的 #aside-ads-before 插槽）'
+  },
+  {
+    file: 'StudioFooter.vue',
+    content: STUDIO_FOOTER_VUE,
+    importName: 'StudioFooter',
+    slot: 'layout-bottom',
+    line: '<StudioFooter v-if="themeData.footer && frontmatter.layout === \'home\'" :footer="themeData.footer" />',
+    note: '文档页带侧边栏时官方页脚本就隐藏，Studio 富页脚也只在首页出现'
+  }
+]
+
+/** 由部件登记表生成 StudioLayout.vue（import / 插槽 / 注释都在这里拼装） */
+function buildStudioLayoutVue(widgets: readonly ThemeWidget[]): string {
+  const slotOrder: ThemeWidget['slot'][] = []
+  const bySlot = new Map<ThemeWidget['slot'], ThemeWidget[]>()
+  for (const w of widgets) {
+    if (!bySlot.has(w.slot)) {
+      bySlot.set(w.slot, [])
+      slotOrder.push(w.slot)
+    }
+    bySlot.get(w.slot)!.push(w)
+  }
+  // 只有布局里真的用到 frontmatter 时才引入 useData，避免生成无用 import
+  const needFrontmatter = widgets.some((w) => w.line.includes('frontmatter.'))
+  const imports = widgets.map((w) => `import ${w.importName} from './${w.file}'`).join('\n')
+  const blocks = slotOrder
+    .map((slot) => {
+      const lines = bySlot.get(slot)!.flatMap((w) => [
+        ...(w.note ? [`      <!-- ${w.note} -->`] : []),
+        `      ${w.line}`
+      ])
+      return `    <template #${slot}>\n${lines.join('\n')}\n    </template>`
+    })
+    .join('\n')
+  return `${comment('.vue')}
+<script setup lang="ts">
+import DefaultTheme from 'vitepress/theme'
+${needFrontmatter ? "import { useData } from 'vitepress'\n" : ''}${imports}
+import themeData from './theme-data.mjs'
+
+const { Layout } = DefaultTheme
+${needFrontmatter ? 'const { frontmatter } = useData()\n' : ''}</script>
+
+<template>
+  <Layout>
+${blocks}
+  </Layout>
+</template>
+`
+}
+
+const STUDIO_LAYOUT_VUE = buildStudioLayoutVue(THEME_WIDGETS)
+
+/**
  * 用户扩展钩子文件名（theme 目录之外，detectThemeState 不扫描 → 不影响两级门控）。
  * glob 模式与 buildEntryContent 中的 import.meta.glob 保持一致。
  */
@@ -1075,13 +1157,15 @@ export function enhanceApp(): void {
 `
 }
 
-function buildEntryContent(paletteExists: boolean, needLayout: boolean): string {
+function buildEntryContent(paletteExists: boolean, needLayout: boolean, customCssExists: boolean): string {
   const lines = [
     comment('.mts'),
     "import DefaultTheme from 'vitepress/theme'",
     "import type { EnhanceAppContext } from 'vitepress'",
     ...(needLayout ? ["import './studio/studio.css'"] : []),
     ...(paletteExists ? ["import './studio/palette.css'"] : []),
+    // 必须最后引入：用户的覆盖规则要压过 Studio 的 palette / studio.css
+    ...(customCssExists ? ["import './studio/custom.css'"] : []),
     ...(needLayout ? ["import StudioLayout from './studio/StudioLayout.vue'"] : []),
     '',
     '// 用户扩展钩子：.vitepress/theme-user.{ts,mts,js,mjs} 存在时自动加载其 enhanceApp（全局注册文档组件等）。',
@@ -1115,7 +1199,8 @@ function buildEntryContent(paletteExists: boolean, needLayout: boolean): string 
 function buildComposeEntryContent(
   base: { spec: string; name: string } | null,
   paletteExists: boolean,
-  needLayout: boolean
+  needLayout: boolean,
+  customCssExists: boolean
 ): string {
   const baseImport = base
     ? `import ${base.name} from '${base.spec}'`
@@ -1127,6 +1212,8 @@ function buildComposeEntryContent(
     "import type { EnhanceAppContext } from 'vitepress'",
     ...(needLayout ? ["import './studio/studio.css'"] : []),
     ...(paletteExists ? ["import './studio/palette.css'"] : []),
+    // 必须最后引入：用户的覆盖规则要压过用户主题与 Studio 生成的样式
+    ...(customCssExists ? ["import './studio/custom.css'"] : []),
     ...(needLayout ? ["import StudioLayout from './studio/StudioLayout.vue'"] : []),
     '',
     '// 用户扩展钩子：.vitepress/theme-user.{ts,mts,js,mjs} 存在时自动加载其 enhanceApp（全局注册文档组件等）。',
@@ -1151,77 +1238,101 @@ function buildComposeEntryContent(
   return lines.join('\n') + '\n'
 }
 
-/** 价格方案是否存在可渲染内容（空套餐不算，避免生成空区块/空布局） */
-function pricingHasContent(config: StudioConfig): boolean {
-  const p = config.features?.pricing
-  return !!p?.enabled && Array.isArray(p.plans) &&
-    p.plans.some((plan) => !!plan && (!!plan.name || !!plan.price || (plan.features?.length ?? 0) > 0))
+/**
+ * theme-data.mjs 的数据段。
+ * 键即生成 JSON 的字段顺序（footer / homeBlocks / homeOrder / pricing / ads）；
+ * 新增一个页面内容功能时，在这里加一个 builder，布局部件见 THEME_WIDGETS。
+ */
+type ThemeDataKey = 'footer' | 'homeBlocks' | 'homeOrder' | 'pricing' | 'ads'
+const THEME_DATA_BUILDERS: Record<ThemeDataKey, (config: StudioConfig) => unknown> = {
+  footer: (config) => {
+    const footer = config.features?.footer
+    // effective === on（页脚只要有开关就算有内容），与布局的生成条件同一口径
+    if (!resolveFeatureState(config, 'footer').effective || !footer) return null
+    return {
+      enabled: true,
+      logo: footer.logo,
+      copyright: footer.copyright,
+      icp: footer.icp,
+      policeCode: footer.policeCode,
+      // 只要求有展示文字：链接留空时页脚渲染为纯文本（不能整条丢掉）
+      links: footer.links
+        ?.filter((l) => l && l.text)
+        .map((l) => ({ text: l.text, link: l.link || '', target: l.target }))
+    }
+  },
+  homeBlocks: (config) => {
+    const blocks = config.features?.homeBlocks
+    return Array.isArray(blocks)
+      ? blocks.filter((b) => b && (b.type === 'cta' || b.type === 'cards' || b.type === 'gallery'))
+      : []
+  },
+  homeOrder: (config) => homeOrderOf(config.features),
+  pricing: (config) => {
+    const pricing = config.features?.pricing
+    // effective = 至少一个有效套餐（resolveFeatureState 里定义），空方案整体不渲染
+    if (!resolveFeatureState(config, 'pricing').effective || !pricing || !Array.isArray(pricing.plans)) return null
+    const plans = pricing.plans
+      .filter((p) => p && (p.name || p.price || (p.features?.length ?? 0) > 0))
+      .map((p) => ({
+        name: p.name || '',
+        icon: p.icon || '',
+        description: p.description || '',
+        price: p.price || '',
+        priceSuffix: p.priceSuffix || '',
+        note: p.note || '',
+        buttonText: p.buttonText || '',
+        buttonLink: p.buttonLink || '',
+        recommended: p.recommended === true,
+        recommendedText: p.recommendedText || '',
+        features: Array.isArray(p.features)
+          ? p.features.filter((item) => item && item.text).map((item) => ({
+              text: item.text,
+              included: item.included !== false
+            }))
+          : []
+      }))
+    return plans.length
+      ? { title: pricing.title || '', description: pricing.description || '', plans }
+      : null
+  },
+  ads: (config) => {
+    const ads = config.features?.ads
+    // effective = 至少一条有图或链接；只保留图片与链接两个字段（title/description 是历史字段）
+    if (!resolveFeatureState(config, 'ads').effective || !ads || !Array.isArray(ads.items)) return []
+    return ads.items
+      .filter((it) => it && (it.image || it.link))
+      .map((it) => ({ image: it.image || '', title: it.title || '', description: '', link: it.link || '' }))
+  }
 }
 
 function buildThemeDataContent(config: StudioConfig): string {
-  const f = config.features ?? {}
-  const footer = f.footer?.enabled
-    ? {
-        enabled: true,
-        logo: f.footer.logo,
-        copyright: f.footer.copyright,
-        icp: f.footer.icp,
-        policeCode: f.footer.policeCode,
-        // 只要求有展示文字：链接留空时页脚渲染为纯文本（不能整条丢掉）
-        links: f.footer.links
-          ?.filter((l) => l && l.text)
-          .map((l) => ({ text: l.text, link: l.link || '', target: l.target }))
-      }
-    : null
-  const homeBlocks = Array.isArray(f.homeBlocks)
-    ? f.homeBlocks.filter((b) => b && (b.type === 'cta' || b.type === 'cards' || b.type === 'gallery'))
-    : []
-  // 价格方案：过滤空套餐与空权益项，无有效套餐时整体不渲染
-  const pricingPlans = f.pricing?.enabled && Array.isArray(f.pricing.plans)
-    ? f.pricing.plans
-        .filter((p) => p && (p.name || p.price || (p.features?.length ?? 0) > 0))
-        .map((p) => ({
-          name: p.name || '',
-          icon: p.icon || '',
-          description: p.description || '',
-          price: p.price || '',
-          priceSuffix: p.priceSuffix || '',
-          note: p.note || '',
-          buttonText: p.buttonText || '',
-          buttonLink: p.buttonLink || '',
-          recommended: p.recommended === true,
-          recommendedText: p.recommendedText || '',
-          features: Array.isArray(p.features)
-            ? p.features.filter((item) => item && item.text).map((item) => ({
-                text: item.text,
-                included: item.included !== false
-              }))
-            : []
-        }))
-    : []
-  const pricing = pricingPlans.length
-    ? { title: f.pricing?.title || '', description: f.pricing?.description || '', plans: pricingPlans }
-    : null
-  // 自定义广告：只保留图片与链接两个字段，条目须至少有一项可展示内容（防御性过滤）
-  const ads = f.ads?.enabled && Array.isArray(f.ads.items)
-    ? f.ads.items
-        .filter((it) => it && (it.image || it.link))
-        .map((it) => ({ image: it.image || '', title: it.title || '', description: '', link: it.link || '' }))
-    : []
-  const data = { footer, homeBlocks, pricing, ads }
+  const data = Object.fromEntries(
+    (Object.keys(THEME_DATA_BUILDERS) as ThemeDataKey[]).map((key) => [key, THEME_DATA_BUILDERS[key](config)])
+  )
   return `${comment('.mjs')}\nexport default ${JSON.stringify(data, null, 2)}\n`
 }
 
-/** features 中「生成态主题文件需承载」的内容（页脚/区块/价格方案/广告）是否存在 */
+/** 取用户自定义 CSS（空白串视为没有内容，避免生成空文件） */
+function customCssOf(config: StudioConfig): string {
+  const css = config.theme?.customCss
+  return typeof css === 'string' && css.trim() !== '' ? css : ''
+}
+
+/**
+ * 生成态主题里「由 features 承载」的页面内容功能。
+ * 四者都可以用 effective：footer / homeBlocks 的 effective 恒等于 on，
+ * pricing / ads 则要求真有可渲染内容。新增页面内容功能时把它加进这个数组即可，
+ * 布局/数据的生成条件会自动跟上（不用再逐个补布尔量）。
+ */
+const THEME_CARRIED_FEATURES: readonly FeatureId[] = ['footer', 'homeBlocks', 'pricing', 'ads']
+
+/** features 中「生成态主题文件需承载」的内容是否存在 */
 function hasThemeContent(config: StudioConfig): boolean {
   const theme = config.theme
-  const f = config.features
+  if (customCssOf(config)) return true
   if (theme && effectiveBrand(theme)) return true
-  if (f?.footer?.enabled) return true
-  if (Array.isArray(f?.homeBlocks) && f!.homeBlocks!.length > 0) return true
-  if (pricingHasContent(config)) return true
-  if (f?.ads?.enabled && Array.isArray(f.ads.items) && f.ads.items.length > 0) return true
-  return false
+  return THEME_CARRIED_FEATURES.some((id) => resolveFeatureState(config, id).effective)
 }
 
 /**
@@ -1230,24 +1341,27 @@ function hasThemeContent(config: StudioConfig): boolean {
  */
 export function planThemeFiles(vitepressDir: string, config: StudioConfig): ThemePlan {
   const state = detectThemeState(vitepressDir)
-  const footerEnabled = !!config.features?.footer?.enabled
-  const blockCount = Array.isArray(config.features?.homeBlocks) ? config.features!.homeBlocks!.length : 0
-  const pricingEnabled = pricingHasContent(config)
-  const adsEnabled = !!config.features?.ads?.enabled && Array.isArray(config.features?.ads?.items) && config.features.ads.items.length > 0
+  // 只有页脚会触发「隐藏原生页脚」，其余三个只决定要不要生成本地布局
+  const footerEnabled = resolveFeatureState(config, 'footer').effective
   const themeActive = hasThemeContent(config)
-  const needLayout = footerEnabled || blockCount > 0 || pricingEnabled || adsEnabled
+  const needLayout = THEME_CARRIED_FEATURES.some((id) => resolveFeatureState(config, id).effective)
   // 只有确实会生成本地布局时才隐藏原生页脚：custom 未融合时只注入配色，不能把用户页脚隐藏掉
   const layoutWillRender = state !== 'custom' || (config.theme?.compose === true && themeActive)
   const palette = buildPaletteCss(config.theme, { hideNativeFooter: footerEnabled && layoutWillRender })
+  const customCss = customCssOf(config)
+  const customCssExists = customCss !== ''
+  // custom 非融合态没有生成入口：配色与自定义 CSS 都经托管运行时注入 head（同一 style 标签）
+  const injected = [palette, customCss].filter(Boolean).join('\n\n')
 
   const addLayoutFiles = (files: Map<string, string>): void => {
     files.set('theme/studio/studio.css', STUDIO_CSS)
     files.set('theme/studio/theme-data.mjs', buildThemeDataContent(config))
+    // 组件文件来自 THEME_WIDGETS：布局里用到的部件与落盘清单天然一致
     files.set('theme/studio/StudioLayout.vue', STUDIO_LAYOUT_VUE)
-    files.set('theme/studio/HomeBlocks.vue', HOME_BLOCKS_VUE)
+    // StudioHome 的子组件：不在插槽登记表里（由 StudioHome 自己 import），单独落盘
+    files.set('theme/studio/HomeBlock.vue', HOME_BLOCK_VUE)
     files.set('theme/studio/StudioPricing.vue', STUDIO_PRICING_VUE)
-    files.set('theme/studio/StudioFooter.vue', STUDIO_FOOTER_VUE)
-    files.set('theme/studio/StudioAds.vue', STUDIO_ADS_VUE)
+    for (const w of THEME_WIDGETS) files.set(`theme/studio/${w.file}`, w.content)
   }
 
   if (state === 'custom') {
@@ -1264,32 +1378,34 @@ export function planThemeFiles(vitepressDir: string, config: StudioConfig): Them
       if (entryExt) {
         const files = new Map<string, string>()
         const paletteExists = palette !== ''
-        files.set(`theme/index.${entryExt}`, buildComposeEntryContent(base, paletteExists, needLayout))
+        files.set(`theme/index.${entryExt}`, buildComposeEntryContent(base, paletteExists, needLayout, customCssExists))
         // 播种用户扩展钩子（仅缺失时写入；已有则不进 plan，用户内容绝不被触碰）
         if (!findUserExt(vitepressDir)) files.set('theme-user.ts', buildUserExtSeed())
         if (paletteExists) files.set('theme/studio/palette.css', `${comment('.css')}\n${palette}`)
+        if (customCssExists) files.set('theme/studio/custom.css', `${comment('.css')}\n${customCss}`)
         if (needLayout) addLayoutFiles(files)
         return { files, injectCss: null }
       }
       return {
         files: new Map(),
-        injectCss: themeActive && palette ? palette : null,
+        injectCss: themeActive && injected ? injected : null,
         skipped: '无法生成融合入口：主题入口已占用最高优先级扩展名（index.mjs），请手动调整入口扩展名后再试'
       }
     }
-    // 用户自有主题：不碰任何文件，只产出注入用 palette
+    // 用户自有主题：不碰任何文件，只产出注入用 CSS（配色 + 自定义）
     let skipped: string | undefined
-    if (needLayout) skipped = '项目已有自定义主题（.vitepress/theme/），富页脚、首页区块、价格方案与广告位不可用，仅配色注入生效'
-    return { files: new Map(), injectCss: themeActive && palette ? palette : null, skipped }
+    if (needLayout) skipped = '项目已有自定义主题（.vitepress/theme/），富页脚、首页区块、价格方案与广告位不可用，仅配色与自定义 CSS 注入生效'
+    return { files: new Map(), injectCss: themeActive && injected ? injected : null, skipped }
   }
 
   const files = new Map<string, string>()
   if (themeActive) {
     const paletteExists = palette !== ''
-    files.set('theme/index.mts', buildEntryContent(paletteExists, needLayout))
+    files.set('theme/index.mts', buildEntryContent(paletteExists, needLayout, customCssExists))
     // 播种用户扩展钩子（仅缺失时写入；已有则不进 plan，用户内容绝不被触碰）
     if (!findUserExt(vitepressDir)) files.set('theme-user.ts', buildUserExtSeed())
     if (paletteExists) files.set('theme/studio/palette.css', `${comment('.css')}\n${palette}`)
+    if (customCssExists) files.set('theme/studio/custom.css', `${comment('.css')}\n${customCss}`)
     if (needLayout) addLayoutFiles(files)
   }
   return { files, injectCss: null }

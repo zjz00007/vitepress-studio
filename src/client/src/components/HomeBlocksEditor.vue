@@ -8,27 +8,39 @@
  */
 import { onMounted, ref } from 'vue'
 import { NButton, NInput } from 'naive-ui'
+import draggable from 'vuedraggable'
 import ImageManagerModal from './ImageManagerModal.vue'
 import PageSelectorModal from './PageSelectorModal.vue'
-import { ensureFeatures, markDirty } from '../store'
+import { ensureFeatures, markDirty, useStudio } from '../store'
 import { nextNavUid } from '../lib/nav'
 import { api } from '../api'
+import { HOME_SECTION_IDS, HOME_SECTION_LABELS, normalizeHomeOrder } from '../../../shared/homeLayout'
 import type {
   HomeBlock,
   HomeCardItem,
   HomeCardsBlock,
   HomeCtaBlock,
-  HomeGalleryBlock
+  HomeGalleryBlock,
+  HomeSectionId
 } from '../../../shared/types'
 
 type WithUid<T> = T & { __uid?: number }
 
+/** 版式顺序用对象包一层：vuedraggable 的 item-key 需要唯一字段，字符串数组不好当 key */
+interface OrderRow { id: HomeSectionId }
+
+const studio = useStudio()
+const emit = defineEmits<{ (e: 'open-feature', id: 'homeBlocks' | 'pricing'): void }>()
+
 const ctaBlocks = ref<WithUid<HomeCtaBlock>[]>([])
 const cardBlocks = ref<WithUid<HomeCardsBlock>[]>([])
 const galleryBlocks = ref<WithUid<HomeGalleryBlock>[]>([])
+const orderRows = ref<OrderRow[]>(HOME_SECTION_IDS.map((id) => ({ id })))
 
 onMounted(() => {
   const t = ensureFeatures()
+  // 顺序先归一：旧配置没有 homeOrder / 含未知 id 时得到完整的默认顺序
+  orderRows.value = normalizeHomeOrder(t.homeOrder).map((id) => ({ id }))
   const blocks = Array.isArray(t.homeBlocks) ? (t.homeBlocks as WithUid<HomeBlock>[]) : []
 
   const cta = blocks.filter((b): b is WithUid<HomeCtaBlock> => b.type === 'cta')
@@ -56,9 +68,57 @@ onMounted(() => {
   if (blocks.length !== kept) touch()
 })
 
+function orderedBlocks(): HomeBlock[] {
+  const byType: Record<'cta' | 'cards' | 'gallery', HomeBlock[]> = {
+    cta: ctaBlocks.value,
+    cards: cardBlocks.value,
+    gallery: galleryBlocks.value
+  }
+  const out: HomeBlock[] = []
+  for (const row of orderRows.value) {
+    if (row.id !== 'pricing') out.push(...byType[row.id])
+  }
+  return out
+}
+
 function touch(): void {
-  ensureFeatures().homeBlocks = [...ctaBlocks.value, ...cardBlocks.value, ...galleryBlocks.value] as HomeBlock[]
+  // homeBlocks 的数组顺序跟随版式，方便直接看配置文件；渲染顺序以 homeOrder 为准
+  ensureFeatures().homeBlocks = orderedBlocks()
   markDirty()
+}
+
+// ---------- 页面版式（四个区块的渲染顺序） ----------
+
+function persistOrder(): void {
+  ensureFeatures().homeOrder = orderRows.value.map((row) => row.id)
+  touch()
+}
+
+function moveSection(i: number, dir: -1 | 1): void {
+  const j = i + dir
+  if (j < 0 || j >= orderRows.value.length) return
+  const tmp = orderRows.value[i]
+  orderRows.value[i] = orderRows.value[j]
+  orderRows.value[j] = tmp
+  persistOrder()
+}
+
+function sectionStatus(id: HomeSectionId): { text: string; on: boolean } {
+  if (id === 'pricing') {
+    const pricing = studio.config.features?.pricing
+    if (!pricing?.enabled) return { text: '未启用', on: false }
+    const count = (pricing.plans ?? []).filter(
+      (p) => p && (p.name || p.price || (p.features?.length ?? 0) > 0)
+    ).length
+    return count ? { text: `${count} 个套餐`, on: true } : { text: '无有效套餐', on: false }
+  }
+  const list = id === 'cta' ? ctaBlocks : id === 'cards' ? cardBlocks : galleryBlocks
+  return list.value.length ? { text: '已添加', on: true } : { text: '未添加', on: false }
+}
+
+/** 跳到对应功能面板（CTA/卡片组/图片墙都在「首页区块」，价格方案是独立面板） */
+function openFeature(id: HomeSectionId): void {
+  emit('open-feature', id === 'pricing' ? 'pricing' : 'homeBlocks')
 }
 
 function addBlock(type: HomeBlock['type']): void {
@@ -162,6 +222,31 @@ function onPicked(route: string): void {
 
 <template>
   <div>
+    <!-- ============ 页面版式（四个区块的渲染顺序） ============ -->
+    <div class="card layout-card">
+      <div class="card-title">
+        页面版式
+        <span class="card-sub">拖动调整首页区块顺序；官方 Hero / 特性区固定在最前</span>
+      </div>
+      <draggable v-model="orderRows" item-key="id" handle=".order-drag" animation="150" @end="persistOrder">
+        <template #item="{ element, index }">
+          <div class="order-row">
+            <span class="order-drag" title="拖拽调整顺序" aria-hidden="true">⋮⋮</span>
+            <span class="order-index">{{ String(index + 1).padStart(2, '0') }}</span>
+            <span class="order-name">{{ HOME_SECTION_LABELS[element.id] }}</span>
+            <span class="order-status" :class="{ on: sectionStatus(element.id).on }">
+              {{ sectionStatus(element.id).text }}
+            </span>
+            <div class="spacer" />
+            <NButton size="tiny" quaternary title="上移" :disabled="index === 0" @click="moveSection(index, -1)">↑</NButton>
+            <NButton size="tiny" quaternary title="下移" :disabled="index === orderRows.length - 1" @click="moveSection(index, 1)">↓</NButton>
+            <NButton size="tiny" quaternary @click="openFeature(element.id)">去编辑</NButton>
+          </div>
+        </template>
+      </draggable>
+      <div class="hint layout-hint">只影响 Studio 区块之间的顺序；未启用或没有内容的区块会自动跳过。</div>
+    </div>
+
     <!-- ============ CTA 横幅 ============ -->
     <div class="card">
       <div class="card-title">CTA 横幅 <span class="card-sub">行动号召区：标题 + 说明 + 主/次按钮</span></div>
@@ -344,6 +429,37 @@ function onPicked(route: string): void {
 </template>
 
 <style scoped>
+.layout-hint { margin-top: 10px; }
+.order-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  background: #fff;
+}
+.order-drag {
+  flex-shrink: 0;
+  cursor: grab;
+  color: var(--text4);
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: -2px;
+  user-select: none;
+}
+.order-drag:active { cursor: grabbing; }
+.order-index {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text4);
+}
+.order-name { font-size: 13px; font-weight: 600; color: var(--text2); }
+.order-status { font-size: 11px; color: var(--text4); white-space: nowrap; }
+.order-status.on { color: var(--primary); }
 .block-empty { padding: 8px 0 12px; }
 .block-card {
   border: 1px solid var(--border);

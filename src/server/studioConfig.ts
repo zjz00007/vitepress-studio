@@ -2,6 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { HeadConfig, StudioConfig } from '../shared/types.js'
+import { FEATURE_CONFIG_KEYS, FEATURE_EXTRA_KEYS, FEATURE_IDS, FEATURE_ITEM_KEYS } from '../shared/features.js'
+import { HOME_SECTION_IDS, isHomeSectionId } from '../shared/homeLayout.js'
+
 import { deepDiff } from './diff.js'
 
 export const STUDIO_CONFIG_NAME = 'studio.config.json'
@@ -96,6 +99,11 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/** 只允许 keys 里出现的键；拖拽残留的 `__` 前缀字段一律放行（落盘前由 cleanConfig 剥离） */
+function onlyKeys(obj: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(obj).every((k) => k.startsWith('__') || keys.includes(k))
+}
+
 /**
  * theme 字段形态校验（仅主题外观：preset / brand / compose；独立导出供单测直接 import）。
  * 页面内容扩展（footer/homeBlocks/pricing/ads）与构建增强（llms/seo/sitemap/robots）见 isValidFeatures。
@@ -104,8 +112,9 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 export function isValidTheme(v: unknown): boolean {
   if (!isPlainObject(v)) return false
   const t = v as Record<string, unknown>
-  if (!Object.keys(t).every((k) => k.startsWith('__') || ['preset', 'brand', 'compose'].includes(k))) return false
+  if (!Object.keys(t).every((k) => k.startsWith('__') || ['preset', 'brand', 'compose', 'customCss'].includes(k))) return false
   if (t.compose !== undefined && typeof t.compose !== 'boolean') return false
+  if (t.customCss !== undefined && typeof t.customCss !== 'string') return false
 
   if (t.preset !== undefined && typeof t.preset !== 'string') return false
   if (typeof t.preset === 'string' && !THEME_PRESET_IDS.includes(t.preset)) return false
@@ -126,20 +135,31 @@ export function isValidTheme(v: unknown): boolean {
 /**
  * features 字段形态校验（Studio 扩展功能，独立导出供单测直接 import）。
  * 页面内容类 footer/homeBlocks/pricing/ads + 构建增强类 llms/seo/sitemap/robots。
+ *
+ * **键名单不写字面量**：顶层键与各功能允许的键都来自 shared/features.ts
+ * （FEATURE_CONFIG_KEYS / FEATURE_ITEM_KEYS），否则新增功能时要同步改三处、漏一处就静默放过。
  */
 export function isValidFeatures(v: unknown): boolean {
   if (!isPlainObject(v)) return false
   const f = v as Record<string, unknown>
-  if (!Object.keys(f).every((k) =>
-    k.startsWith('__') || ['footer', 'homeBlocks', 'pricing', 'ads', 'llms', 'seo', 'sitemap', 'robots'].includes(k)
-  )) return false
+  if (!onlyKeys(f, [...FEATURE_IDS, ...FEATURE_EXTRA_KEYS])) return false
+
+  // 首页区块顺序（非功能键，只校验形态）：未知 id / 重复项直接拒绝，避免落盘脏数据
+  if (f.homeOrder !== undefined) {
+    if (!Array.isArray(f.homeOrder) || f.homeOrder.length > HOME_SECTION_IDS.length) return false
+    const seen = new Set<string>()
+    for (const id of f.homeOrder) {
+      if (!isHomeSectionId(id) || seen.has(id)) return false
+      seen.add(id)
+    }
+  }
 
   // ---- 页面内容扩展（生成态主题文件承载） ----
 
   if (f.footer !== undefined) {
     if (!isPlainObject(f.footer)) return false
     const ft = f.footer as Record<string, unknown>
-    if (!Object.keys(ft).every((k) => k.startsWith('__') || ['enabled', 'logo', 'copyright', 'icp', 'policeCode', 'links'].includes(k))) return false
+    if (!onlyKeys(ft, FEATURE_CONFIG_KEYS.footer)) return false
     if (ft.enabled !== undefined && typeof ft.enabled !== 'boolean') return false
     for (const key of ['copyright', 'icp', 'policeCode']) {
       if (ft[key] !== undefined && typeof ft[key] !== 'string') return false
@@ -150,6 +170,7 @@ export function isValidFeatures(v: unknown): boolean {
       for (const link of ft.links) {
         if (!isPlainObject(link)) return false
         const l = link as Record<string, unknown>
+        if (!onlyKeys(l, FEATURE_ITEM_KEYS.footerLink)) return false
         // text 是展示内容（必填）；link 可留空 → 页脚仅显示纯文字
         if (typeof l.text !== 'string') return false
         if (l.link !== undefined && typeof l.link !== 'string') return false
@@ -191,7 +212,7 @@ export function isValidFeatures(v: unknown): boolean {
   if (f.pricing !== undefined) {
     if (!isPlainObject(f.pricing)) return false
     const p = f.pricing as Record<string, unknown>
-    if (!Object.keys(p).every((k) => k.startsWith('__') || ['enabled', 'title', 'description', 'plans'].includes(k))) return false
+    if (!onlyKeys(p, FEATURE_CONFIG_KEYS.pricing)) return false
     if (p.enabled !== undefined && typeof p.enabled !== 'boolean') return false
     for (const key of ['title', 'description']) {
       if (p[key] !== undefined && typeof p[key] !== 'string') return false
@@ -201,10 +222,7 @@ export function isValidFeatures(v: unknown): boolean {
       for (const plan of p.plans) {
         if (!isPlainObject(plan)) return false
         const pl = plan as Record<string, unknown>
-        if (!Object.keys(pl).every((k) =>
-          k.startsWith('__') ||
-          ['name', 'icon', 'description', 'price', 'priceSuffix', 'note', 'buttonText', 'buttonLink', 'recommended', 'recommendedText', 'features'].includes(k)
-        )) return false
+        if (!onlyKeys(pl, FEATURE_ITEM_KEYS.pricingPlan)) return false
         if (typeof pl.name !== 'string') return false
         if (pl.recommended !== undefined && typeof pl.recommended !== 'boolean') return false
         for (const key of ['icon', 'description', 'price', 'priceSuffix', 'note', 'buttonText', 'buttonLink', 'recommendedText']) {
@@ -215,7 +233,7 @@ export function isValidFeatures(v: unknown): boolean {
           for (const item of pl.features) {
             if (!isPlainObject(item)) return false
             const it = item as Record<string, unknown>
-            if (!Object.keys(it).every((k) => k.startsWith('__') || ['text', 'included'].includes(k))) return false
+            if (!onlyKeys(it, FEATURE_ITEM_KEYS.pricingFeature)) return false
             if (typeof it.text !== 'string') return false
             if (it.included !== undefined && typeof it.included !== 'boolean') return false
           }
@@ -228,14 +246,15 @@ export function isValidFeatures(v: unknown): boolean {
   if (f.ads !== undefined) {
     if (!isPlainObject(f.ads)) return false
     const a = f.ads as Record<string, unknown>
-    if (!Object.keys(a).every((k) => k.startsWith('__') || ['enabled', 'items'].includes(k))) return false
+    if (!onlyKeys(a, FEATURE_CONFIG_KEYS.ads)) return false
     if (a.enabled !== undefined && typeof a.enabled !== 'boolean') return false
     if (a.items !== undefined) {
       if (!Array.isArray(a.items)) return false
       for (const item of a.items) {
         if (!isPlainObject(item)) return false
         const it = item as Record<string, unknown>
-        // title/description 已降级为历史字段（UI 只留图片与链接），但填了仍须是字符串。
+        if (!onlyKeys(it, FEATURE_ITEM_KEYS.adItem)) return false
+        // title/description 是历史字段（UI 不再提供输入），填了仍须是字符串。
         for (const key of ['title', 'image', 'description', 'link']) {
           if (it[key] !== undefined && typeof it[key] !== 'string') return false
         }
@@ -249,21 +268,25 @@ export function isValidFeatures(v: unknown): boolean {
   if (f.llms !== undefined) {
     if (!isSub(f.llms)) return false
     const l = f.llms as Record<string, unknown>
+    if (!onlyKeys(l, FEATURE_CONFIG_KEYS.llms)) return false
     if (!isBool(l.enabled) || (l.intro !== undefined && typeof l.intro !== 'string')) return false
   }
   if (f.seo !== undefined) {
     if (!isSub(f.seo)) return false
     const s = f.seo as Record<string, unknown>
+    if (!onlyKeys(s, FEATURE_CONFIG_KEYS.seo)) return false
     if (!isBool(s.perPageMeta) || !isBool(s.autoDescription)) return false
   }
   if (f.sitemap !== undefined) {
     if (!isSub(f.sitemap)) return false
     const s = f.sitemap as Record<string, unknown>
+    if (!onlyKeys(s, FEATURE_CONFIG_KEYS.sitemap)) return false
     if (!isBool(s.enabled) || !isBool(s.lastmodFromFile)) return false
   }
   if (f.robots !== undefined) {
     if (!isSub(f.robots)) return false
     const r = f.robots as Record<string, unknown>
+    if (!onlyKeys(r, FEATURE_CONFIG_KEYS.robots)) return false
     if (!isBool(r.enabled) || !isBool(r.autoSitemap)) return false
     if (r.content !== undefined && typeof r.content !== 'string') return false
   }
@@ -271,8 +294,15 @@ export function isValidFeatures(v: unknown): boolean {
   return true
 }
 
-/** 计算写入 studio.config.json 的 diff（当前磁盘内容 vs 提议内容） */
-export function previewConfigDiff(vitepressDir: string, proposed: StudioConfig): ReturnType<typeof deepDiff> {
-  const { config: current } = readStudioConfig(vitepressDir)
-  return deepDiff(current, proposed)
+/**
+ * 计算写入 studio.config.json 的 diff（当前磁盘内容 vs 提议内容）。
+ * 调用方已经读过磁盘配置时传 `current`，避免同一请求里重复读盘（迁移预览每次勾选都会走）。
+ */
+export function previewConfigDiff(
+  vitepressDir: string,
+  proposed: StudioConfig,
+  current?: StudioConfig
+): ReturnType<typeof deepDiff> {
+  const base = current ?? readStudioConfig(vitepressDir).config
+  return deepDiff(base, proposed)
 }

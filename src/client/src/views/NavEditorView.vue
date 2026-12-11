@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import draggable from 'vuedraggable'
 import {
   NButton,
@@ -13,7 +13,7 @@ import {
 } from 'naive-ui'
 import PageSelectorModal from '../components/PageSelectorModal.vue'
 import { markDirty, themeConfig, useStudio } from '../store'
-import { initNavUids, linkLabel } from '../lib/nav'
+import { createPageLabelResolver, initNavUids } from '../lib/nav'
 import type { NavLink } from '../../../shared/types'
 
 const tc = themeConfig
@@ -26,12 +26,19 @@ function ensureNav(): NavLink[] {
   return tc().nav!
 }
 
-const nav = ensureNav()
+const nav = ref<NavLink[]>(ensureNav())
+
+// 「放弃修改」会 loadAll() 整体替换 studio.config，而视图不会重建；
+// 跟随配置对象身份换新引用，避免继续编辑已被丢弃的旧数组。
+watch(
+  () => studio.config,
+  () => {
+    nav.value = ensureNav()
+  }
+)
 
 /** 页面选择器返回的是路由，界面上统一显示用户认识的页面标题 */
-function labelOf(link?: string): string {
-  return linkLabel(link, studio.pages)
-}
+const labelOf = computed(() => createPageLabelResolver(studio.pages))
 
 // ---------- 页面选择器 ----------
 
@@ -61,14 +68,14 @@ function newLink(): NavLink {
 function addLink(): void {
   const item = newLink()
   initNavUids(item)
-  nav.push(item)
+  nav.value.push(item)
   markDirty()
 }
 
 function addDropdown(): void {
   const item: NavLink = { text: '', items: [] }
   initNavUids(item)
-  nav.push(item)
+  nav.value.push(item)
   markDirty()
 }
 

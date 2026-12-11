@@ -60,10 +60,27 @@ function ensureEntry(prefix: string): SidebarItem[] {
   return rec[prefix]
 }
 
+/**
+ * 已有条目补齐 __uid：拖拽的 item-key 不能是 undefined（否则重复 key、拖拽不可靠）。
+ * 与 ensureEntry 的区别是「只补已存在的组」，不会因为渲染就创建空配置。
+ */
+function ensureUidsFor(prefix: string): void {
+  const list = readSidebar()[prefix]
+  if (list) for (const item of list) initNavUids(item)
+}
+
+/** 各前缀的页面数：一次遍历算出，模板里每行只做 O(1) 查询（原先每行算 3 次） */
+const sidebarCounts = computed(() => {
+  const out: Record<string, number> = {}
+  for (const [prefix, list] of Object.entries(readSidebar())) {
+    out[prefix] = countSidebarLinks(list)
+  }
+  return out
+})
+
 /** 某前缀下的页面链接总数（左侧列表角标用） */
 function entryCount(prefix: string): number {
-  const list = readSidebar()[prefix]
-  return list ? countSidebarLinks(list) : 0
+  return sidebarCounts.value[prefix] ?? 0
 }
 
 // ---------- 栏目列表 ----------
@@ -141,7 +158,10 @@ const selectedPrefix = computed<string | null>(() => {
 /** 把当前前缀同步给上方的实时预览条 */
 watch(
   selectedPrefix,
-  (prefix) => emit('sidebar-prefix', prefix),
+  (prefix) => {
+    if (prefix) ensureUidsFor(prefix)
+    emit('sidebar-prefix', prefix)
+  },
   { immediate: true }
 )
 
@@ -302,6 +322,10 @@ async function runScan(): Promise<void> {
     // 写入待保存配置，最终由页面底部「保存」diff 预览确认落盘
     for (const item of res.mergedItems) initNavUids(item)
     ensureRec()[res.prefix] = res.mergedItems
+    // 子栏目会并入已有父级：把选中项同步到实际写入的前缀，否则右侧仍停在空态
+    const hit = columns.value.find((c) => `/${c.dir}/` === res.prefix)
+    if (hit) selected.value = { type: 'column', dir: hit.dir }
+    else if (res.prefix !== prefix) selected.value = { type: 'other', prefix: res.prefix }
     markDirty()
     if (res.addedCount === 0) {
       message.info('本栏目页面都已收录，无需添加')

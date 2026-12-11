@@ -1,54 +1,28 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed } from 'vue'
 import { NButton, createDiscreteApi } from 'naive-ui'
-import { api } from '../api'
 import { navigate } from '../store'
-import type { BuildStatusResponse } from '../../../shared/types'
+import { useBuildArtifacts } from '../composables/useBuildArtifacts'
 
 const { message } = createDiscreteApi(['message', 'dialog'])
 
-const status = ref<BuildStatusResponse | null>(null)
-const building = ref(false)
-const zipping = ref(false)
-let timer: ReturnType<typeof setInterval> | null = null
-
-async function refresh(): Promise<void> {
-  try {
-    status.value = await api.buildStatus()
-    if (status.value.running && timer === null) timer = setInterval(refresh, 2000)
-    if (!status.value.running && timer !== null) {
-      clearInterval(timer)
-      timer = null
-    }
-  } catch { /* ignore */ }
-}
+const { status, building, zipping, zipResult, start, downloadZip } = useBuildArtifacts()
 
 async function startBuild(): Promise<void> {
-  building.value = true
   try {
-    status.value = await api.buildStart()
+    await start()
     message.info('构建已启动，完成后展示产物统计')
-    if (timer === null) timer = setInterval(refresh, 2000)
   } catch (e) {
     message.error((e as Error).message)
-  } finally {
-    building.value = false
   }
 }
 
-/** 下载结果：zipPath 是服务端副本路径（FTP 工具上传用） */
-const zipResult = ref<{ name: string; bytes: number; zipPath: string } | null>(null)
-
 async function zip(): Promise<void> {
-  zipping.value = true
   try {
-    const res = await api.buildZip()
-    zipResult.value = res
+    const res = await downloadZip()
     message.success(`已下载 ${res.name}（${fmtBytes(res.bytes)}）`)
   } catch (e) {
     message.error((e as Error).message)
-  } finally {
-    zipping.value = false
   }
 }
 
@@ -78,11 +52,6 @@ const extColors = ['#18a058', '#2080f0', '#d97706', '#8b5cf6', '#e11d48', '#0ea5
 function extColor(i: number): string {
   return extColors[i % extColors.length]
 }
-
-onMounted(refresh)
-onUnmounted(() => {
-  if (timer !== null) clearInterval(timer)
-})
 </script>
 
 <template>

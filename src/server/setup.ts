@@ -65,11 +65,10 @@ export class SetupRunner {
   async checkEnv(): Promise<SetupEnvResponse> {
     const nodeVersion = process.versions.node
     const nodeOk = Number.parseInt(nodeVersion.split('.')[0], 10) >= 20
-    const managers: PackageManagerInfo[] = []
-    for (const name of PKG_MANAGERS) {
-      const version = await this.probeVersion(name)
-      managers.push({ name, version })
-    }
+    // 并行探测：串行时每个包管理器最坏等 8s，四个就是半分钟，用户只看到「正在检测…」
+    const managers: PackageManagerInfo[] = await Promise.all(
+      PKG_MANAGERS.map(async (name) => ({ name, version: await this.probeVersion(name) }))
+    )
     const hasPackageJson = fs.existsSync(path.join(this.root, 'package.json'))
     const hasVitePress = fs.existsSync(path.join(this.root, 'node_modules', 'vitepress', 'package.json'))
     return { nodeOk, nodeVersion, managers, hasPackageJson, hasVitePress }

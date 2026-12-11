@@ -1,0 +1,152 @@
+/**
+ * 「功能扩展」详情面板的共享样式。
+ *
+ * 面板已拆成 components/features/*.vue：SFC 的 scoped 样式不会作用到子组件内部，
+ * 所以面板内容类样式集中在这里（随 FeaturesView 的异步 chunk 一起加载）。
+ * 左栏目录 / 详情头 / 保存条仍留在 FeaturesView 的 scoped 样式里。
+ */
+
+/* ---------- 面板与分节 ---------- */
+.panel { padding-top: 2px; }
+.sec-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 18px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text3);
+}
+.panel > .sec-title:first-of-type { margin-top: 2px; }
+
+/* ---------- 设置行：左标签 + 右控件（行间不加分隔线，靠留白分组） ---------- */
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 0;
+}
+.setting-label {
+  width: 110px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 13px;
+  color: var(--text2);
+  line-height: 1.4;
+}
+.setting-control { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.setting-control .n-input { flex: 1; min-width: 0; }
+.setting-control .hint { margin: 0; }
+/* 页脚链接行：文字 / 链接+选页面 / 删除 三段，链接段内部再分输入框与按钮 */
+.footer-link-input { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.footer-link-input > .n-input { flex: 1; min-width: 0; }
+.footer-link-hint { padding: 2px 0 6px 124px; }
+@media (max-width: 720px) {
+  .footer-link-hint { padding-left: 0; }
+}
+.setting-block { display: flex; flex-direction: column; gap: 6px; padding: 6px 0 10px; }
+.setting-block .setting-label { width: auto; text-align: left; }
+/* 简介来源提示：说明留空时自动复用站点描述，并提供一键填入 */
+.llms-intro-source { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.llms-intro-source .hint { margin: 0; }
+/* robots.txt 编辑器：等宽字体，规则行对齐更易读 */
+.robots-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.robots-editor .n-input__textarea-el {
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* ---------- 未启用说明 ---------- */
+.pre-enable {
+  padding: 14px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text3);
+}
+.pre-enable strong { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; color: var(--text2); }
+.pre-enable p { margin: 0; }
+.pre-enable code {
+  font-size: 11px;
+  background: var(--soft);
+  border: 1px solid var(--border2);
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+
+/* ---------- 行内提示（缺站点网址 / public 文件优先） ---------- */
+.inline-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #9a6700;
+  background: #fffaf0;
+  border: 1px solid #fde3b0;
+  border-radius: 8px;
+}
+.inline-note.robots-note { color: var(--text3); background: var(--soft); border-color: var(--border2); }
+.inline-note code {
+  font-size: 11px;
+  padding: 1px 4px;
+  border: 1px solid var(--border2);
+  border-radius: 3px;
+  background: #fff;
+}
+
+/* ---------- 页脚 Logo / 备案信息 ---------- */
+.logo-tile {
+  width: 96px;
+  height: 48px;
+  padding: 4px;
+  border: 1px dashed #d5d9de;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--text4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+.logo-tile:hover { border-color: var(--primary); color: var(--primary); }
+.logo-tile.filled { border-style: solid; border-color: var(--border); background: #fff; }
+.logo-tile img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.beian-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--soft);
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  padding: 9px 12px;
+  margin: 8px 0 0 124px;
+}
+.beian-preview-label { font-size: 11px; color: var(--text4); }
+.beian-line { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); }
+.beian-line img { height: 20px; width: auto; }
+
+/* ---------- 广告位 ---------- */
+.ad-item-card { border: 1px solid var(--border2); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+.ad-item-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.ad-item-index { font-size: 12px; font-weight: 600; color: var(--text2); }
+.ad-item-grid { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; }
+.ad-image-col { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.ad-image-tile { width: 96px; height: 64px; }
+.ad-fields { display: flex; flex-direction: column; gap: 8px; }
+.ad-fields .hint { margin: 0; }
+
+@media (max-width: 900px) {
+  .beian-preview { margin-left: 0; }
+  .ad-item-grid { grid-template-columns: 1fr; }
+}

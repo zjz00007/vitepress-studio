@@ -27,6 +27,7 @@ import type {
   ImageListResponse,
   ImageDeleteRequest,
   BuildStatusResponse,
+  BackupRecord,
   DiagnosticReport,
   DiagnosticItem,
   DiagnosticsFixResponse,
@@ -152,7 +153,7 @@ export const api = {
     request<{ ok: boolean; removed: string[] }>('/api/theme/cleanup', { method: 'POST', body: JSON.stringify({}) }),
   injectPreview: () => request<InjectPreviewResponse>('/api/inject/preview'),
   getPages: () => request<{ pages: PageNode[]; srcDir: string }>('/api/pages'),
-  listBackups: () => request<{ records: unknown[] }>('/api/backup/list'),
+  listBackups: () => request<{ records: BackupRecord[] }>('/api/backup/list'),
   restoreBackup: (id: string) =>
     request<{ ok: boolean; files: string[] }>('/api/backup/restore', {
       method: 'POST',

@@ -25,6 +25,8 @@ interface StudioState {
   files: FileNode[]
   /** 当前激活的菜单 key（放入 store 以便视图内跳转） */
   activeMenu: string
+  /** 内容管理当前栏目筛选（栏目管理「查看」带入；null 表示全部） */
+  contentDirFilter: string | null
   /** 独立文章编辑页当前编辑的文件（相对 srcDir 路径），null 表示不在编辑 */
   editingPath: string | null
   /** 配置保存流程进行中（供各表单页的保存按钮显示 loading） */
@@ -49,6 +51,7 @@ const state = reactive<StudioState>({
   dirty: false,
   files: [],
   activeMenu: 'project',
+  contentDirFilter: null,
   editingPath: null,
   saving: false
 })
@@ -84,7 +87,15 @@ export function markDirty(): void {
 
 /** 视图内跳转到指定菜单页 */
 export function navigate(key: string): void {
+  // 从菜单进入内容管理时清掉上次的栏目筛选；栏目管理「查看」用 openContent 带入
+  if (key === 'content') state.contentDirFilter = null
   state.activeMenu = key
+}
+
+/** 从栏目管理「查看」跳到内容管理，并带上栏目目录筛选 */
+export function openContent(dir: string | null = null): void {
+  state.contentDirFilter = dir
+  state.activeMenu = 'content'
 }
 
 /** 打开独立文章编辑页（在「内容管理」文章列表中点开文章时调用） */

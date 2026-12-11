@@ -9,118 +9,31 @@
  *
  * apply = 写 studio.config.json（用户线上值覆盖 Studio 空位）+ 剥离 config 已接管键
  *        + 栏目播种 +（可选）启用托管模式。全部走备份 + diff 预览确认，可回滚。
+ *
+ * 本文件只保留「三栏分类 + proposed 合成 + diff」的编排；求值快照见 configSnapshot.ts，
+ * 合并入口决策见 attachPlan.ts，栏目播种见 migrateColumns.ts。
  */
 import fs from 'node:fs'
-import path from 'node:path'
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import type {
-  MigrateAttachMode,
   MigrateFeaturesHint,
   MigrateKeepItem,
   MigrateKeyItem,
   MigrateManualItem,
   MigratePreviewResponse,
-  NavLink,
-  SidebarItem,
   StudioConfig
 } from '../shared/types.js'
 import {
   ADOPTABLE_KEYS,
   inspectTopLevelKeys,
   isJsonSafe,
-  loadConfigValues,
   stripShadowedKeys
 } from './adopt.js'
-import { buildInjectedContent } from './inject.js'
-import { groupDirKey, normRoute } from './autosidebar.js'
+import { hasStudioConfigEntry } from './inject.js'
 import { hashOf, previewConfigDiff, readStudioConfig } from './studioConfig.js'
 import { buildWrapperContent } from './managed.js'
-
-/** 求值快照结果：config 为顶层键 → 求值后的值 */
-export interface ConfigSnapshot {
-  ok: boolean
-  method: 'esbuild' | 'import' | null
-  reason?: string
-  config: Record<string, unknown> | null
-}
-
-interface EsbuildLike {
-  build: (options: Record<string, unknown>) => Promise<void>
-}
-
-/**
- * 用目标项目自己的 esbuild 把配置文件打包成临时 .mjs 后 import，得到求值后的完整快照。
- * 产物必须落在配置文件同目录：config 里的 `import.meta.url` 相对路径（读数据文件等）才不会错位。
- * esbuild 缺失或打包失败时回退 Node 原生加载（只能拿到托管键，Node ≥ 22.18 可加载 .mts）。
- */
-export async function snapshotUserConfig(root: string, configAbs: string): Promise<ConfigSnapshot> {
-  const ext = path.extname(configAbs).toLowerCase()
-  if (ext === '.json') {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(configAbs, 'utf-8'))
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { ok: true, method: 'import', config: parsed as Record<string, unknown> }
-      }
-      return { ok: false, method: null, reason: 'JSON 配置不是对象，无法接管', config: null }
-    } catch (e) {
-      return { ok: false, method: null, reason: `读取 JSON 配置失败: ${(e as Error).message}`, config: null }
-    }
-  }
-
-  let esbuild: EsbuildLike | null = null
-  try {
-    const req = createRequire(path.join(root, 'package.json'))
-    esbuild = (await import(pathToFileURL(req.resolve('esbuild')).href)) as unknown as EsbuildLike
-  } catch {
-    esbuild = null
-  }
-
-  if (esbuild) {
-    const dir = path.dirname(configAbs)
-    const tmp = path.join(dir, `.studio-snap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mjs`)
-    try {
-      await esbuild.build({
-        entryPoints: [configAbs],
-        outfile: tmp,
-        bundle: true,
-        format: 'esm',
-        platform: 'node',
-        target: 'node18',
-        // vitepress 由运行时提供（defineConfig 是恒等函数），打进包反而拖慢且易出错
-        external: ['vitepress'],
-        logLevel: 'silent'
-      })
-      const mod = (await import(`${pathToFileURL(tmp).href}?snap=${Date.now()}`)) as { default?: unknown }
-      let cfg = mod.default
-      if (typeof cfg === 'function') {
-        cfg = await (cfg as (ctx: Record<string, unknown>) => unknown)({ command: 'build', mode: 'production' })
-      }
-      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
-        return { ok: false, method: 'esbuild', reason: '配置没有导出对象，无法求值快照', config: null }
-      }
-      return { ok: true, method: 'esbuild', config: cfg as Record<string, unknown> }
-    } catch {
-      // 打包 / 执行失败：落到 Node 原生加载兜底
-    } finally {
-      try {
-        if (fs.existsSync(tmp)) fs.rmSync(tmp)
-      } catch { /* 临时文件清理失败不影响结果 */ }
-    }
-  }
-
-  try {
-    const values = await loadConfigValues(configAbs, ADOPTABLE_KEYS)
-    return { ok: true, method: 'import', config: values }
-  } catch (e) {
-    return {
-      ok: false,
-      method: null,
-      reason: `配置文件求值失败：${(e as Error).message}。可改用顶部警告条的「遮蔽键接管」（仅处理字面量键）或手动迁移。`,
-      config: null
-    }
-  }
-}
+import { snapshotUserConfig } from './configSnapshot.js'
+import { planAttach } from './attachPlan.js'
+import { applyColumnsSeed } from './migrateColumns.js'
 
 /** 保留在 config.mts 的常见构建钩子键（值可能不是 function 类型但语义仍是钩子/高级配置） */
 const HOOK_KEYS = new Set(['transformPageData', 'transformHead', 'transformHtml', 'buildEnd', 'extends'])
@@ -132,87 +45,6 @@ function valueSummary(v: unknown): string {
   } catch {
     return typeof v
   }
-}
-
-/**
- * 从接管后的侧边栏多路径 + 导航推导栏目中文名（只播种，不覆盖 Studio 已有条目）。
- *
- * 分两层，因为 `scanColumns` 是递归的（目录直接含 md 即栏目）：
- *   ① 顶层栏目 `/tech/` → `tech`，文案优先取 nav（/tech → 技术分享），否则退回首个分组的文案；
- *   ② 嵌套栏目 `tech/guide` → 分组的目录标识（组内链接公共前缀，groupDirKey）+ 分组自己的文案。
- * 只播 ① 会让 tech/guide 这类嵌套栏目在栏目管理 / 新建文章 / 侧边栏编辑里退回英文目录名
- * （label 为 null → 占位符用 dir），applyColumnLabels 也拿不到 label，新分组只能是英文目录名。
- *
- * 顶层已播的键不被分组文案覆盖：分组文案可能只是子栏目名（规范与指南 ≠ 技术分享）。
- */
-export function seedColumns(cfg: StudioConfig): Record<string, { label: string }> {
-  const out: Record<string, { label: string }> = {}
-  const sidebar = cfg.themeConfig?.sidebar
-  if (!sidebar || Array.isArray(sidebar)) return out
-  const navText = new Map<string, string>()
-  const walkNav = (items: NavLink[]): void => {
-    for (const it of items) {
-      if (it.link) navText.set(normRoute(it.link), it.text)
-      if (it.items) walkNav(it.items)
-    }
-  }
-  if (cfg.themeConfig?.nav) walkNav(cfg.themeConfig.nav)
-
-  // ① 顶层栏目
-  for (const prefix of Object.keys(sidebar)) {
-    const m = prefix.match(/^\/?([\w.\-]+(?:\/[\w.\-]+)*)\/?$/)
-    if (!m) continue
-    const dir = m[1]
-    if (dir === 'index') continue
-    let label = navText.get(normRoute('/' + dir))
-    if (!label) {
-      const items = sidebar[prefix]
-      if (Array.isArray(items) && items[0]?.text) label = items[0].text
-    }
-    if (label) out[dir] = { label }
-  }
-
-  // ② 嵌套栏目（含组中组）
-  for (const prefix of Object.keys(sidebar)) {
-    const items = sidebar[prefix]
-    if (!Array.isArray(items)) continue
-    const walkGroups = (list: SidebarItem[]): void => {
-      for (const g of list) {
-        if (!g?.items) continue
-        const raw = groupDirKey(g)
-        if (raw) {
-          const key = raw.replace(/^\//, '')
-          const label = navText.get(normRoute('/' + key)) ?? (g.text || undefined)
-          // 顶层已播的键（nav 推导出的栏目名）不覆盖
-          if (label && !(key in out)) out[key] = { label }
-        }
-        walkGroups(g.items)
-      }
-    }
-    walkGroups(items)
-  }
-  return out
-}
-
-/**
- * 把栏目播种应用到 proposed：数据源取「求值快照优先、磁盘 proposed 兜底」的 themeConfig。
- *
- * 栏目中文名是核心数据，不能依赖 themeConfig 是否被勾选接管：未勾选时侧边栏留在 config.mts
- * 照常生效，但 proposed 里没有 sidebar —— 直接用 proposed 播种会一条都种不上，
- * 栏目管理整页退回英文目录名（接管后「中文名没过来」的根因）。
- * 快照是求值后的生效配置，nav/sidebar 永远在；已勾选接管时两者本就是同一份对象。
- * 返回播种结果供接口回传（columnsSeed），proposed.columns 同步写入以便 diff 展示。
- */
-export function applyColumnsSeed(
-  proposed: StudioConfig,
-  snapshot: Record<string, unknown>
-): Record<string, { label: string }> {
-  const themeConfig = (snapshot.themeConfig ?? proposed.themeConfig) as StudioConfig['themeConfig']
-  const seed = seedColumns(themeConfig ? ({ themeConfig } as StudioConfig) : ({} as StudioConfig))
-  if (Object.keys(seed).length > 0) {
-    proposed.columns = { ...seed, ...proposed.columns }
-  }
-  return seed
 }
 
 function detectFeaturesHint(src: string, cfg: Record<string, unknown>): MigrateFeaturesHint {
@@ -237,33 +69,16 @@ function detectFeaturesOwned(src: string, cfg: Record<string, unknown>): Migrate
   }
 }
 
-/** 混合接管的合并入口：没有它，studio.config.json 就不会被读到，接管的键会凭空失效 */
-export interface MigrateAttachPlan {
-  mode: MigrateAttachMode
-  /** 实际写入原生配置文件的内容（inject 模式下含合并入口两行） */
-  content: string
-  /** 无法建立合并入口时的原因；非空时禁止写入 */
-  error?: string
-}
-
-export function planAttach(input: {
-  /** 剥离后的配置源码 */
-  source: string
-  canManage: boolean
-  alreadyManaged: boolean
-  alreadyInjected: boolean
-  enableManaged: boolean
-}): MigrateAttachPlan {
-  if (input.alreadyManaged) return { mode: 'managed', content: input.source }
-  if (input.enableManaged && input.canManage) return { mode: 'managed', content: input.source }
-  if (input.alreadyInjected) return { mode: 'injected', content: input.source }
-  const injected = buildInjectedContent(input.source)
-  if (injected.ok && injected.content) return { mode: 'inject', content: injected.content }
-  return {
-    mode: 'inject',
-    content: input.source,
-    error: injected.reason ?? '写法无法自动注入，无法建立配置合并入口'
-  }
+/**
+ * features 增量补丁合并：保留磁盘既有键，只用补丁覆盖 llms/seo/sitemap。
+ * 独立成纯函数便于单测「勾一个功能不会抹掉页脚/区块/价格/广告」。
+ */
+export function mergeFeaturePatch(
+  base: StudioConfig['features'],
+  patch: StudioConfig['features']
+): StudioConfig['features'] {
+  if (!patch) return base
+  return { ...(base ?? {}), ...patch }
 }
 
 export interface MigratePreviewInput {
@@ -306,8 +121,8 @@ export async function buildMigratePreview(input: MigratePreviewInput): Promise<M
   }
 
   const snap = await snapshotUserConfig(input.root, input.configAbs)
-  if (!snap.ok || !snap.config) {
-    return { ...base, reason: snap.reason ?? '配置求值失败' }
+  if (!snap.ok) {
+    return { ...base, reason: snap.reason }
   }
   const cfg = snap.config
 
@@ -358,7 +173,11 @@ export async function buildMigratePreview(input: MigratePreviewInput): Promise<M
 
   // 栏目播种与 themeConfig 勾选解耦：数据源用求值快照（见 applyColumnsSeed）
   const columnsSeed = applyColumnsSeed(proposed, cfg)
-  if (input.features) proposed.features = input.features
+  // features 按「磁盘既有值 + 本次勾选补丁」浅合并：补丁只含 llms/seo/sitemap，
+  // 页脚/首页区块/价格方案/广告/robots 等未管理的键必须原样保留（整对象覆盖会静默丢数据）。
+  if (input.features) {
+    proposed.features = mergeFeaturePatch(disk.config.features, input.features)
+  }
 
   // ---- keep：不接管、留在 config.mts 的键 ----
   const keep: MigrateKeepItem[] = []
@@ -380,7 +199,8 @@ export async function buildMigratePreview(input: MigratePreviewInput): Promise<M
     source: stripped.next,
     canManage: input.canManage,
     alreadyManaged: input.alreadyManaged,
-    alreadyInjected: before.includes('studio.config.json'),
+    // 精确判断 import + 展开两行，避免注释/字符串里提到 studio.config.json 就误判为已接入
+    alreadyInjected: hasStudioConfigEntry(before),
     enableManaged: Boolean(input.enableManaged)
   })
   const managedNow = plan.mode === 'managed' && !input.alreadyManaged
@@ -397,7 +217,7 @@ export async function buildMigratePreview(input: MigratePreviewInput): Promise<M
     columnsSeed,
     after: plan.content,
     proposed,
-    diff: previewConfigDiff(input.vitepressDir, proposed),
+    diff: previewConfigDiff(input.vitepressDir, proposed, disk.config),
     enableManaged: managedNow,
     attachMode: plan.mode,
     attachError: plan.error,

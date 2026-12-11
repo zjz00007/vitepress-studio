@@ -1,10 +1,14 @@
 /**
- * migrate.ts 单元测试：迁移接管的「合并入口」规划 + 分词器遮蔽键检测。
- * 这两块是 P0-1（接管后 studio.config.json 没人读、字段凭空失效）和
+ * 迁移相关单元测试：合并入口规划（attachPlan）+ 栏目播种（migrateColumns）
+ * + features 合并（migrate）+ 注入识别（inject）+ 遮蔽键检测（adopt）。
+ * 这些是 P0-1（接管后 studio.config.json 没人读、字段凭空失效）和
  * P1-4（迁移完成后黄色警告条误报）的回归防线。跑法：npm test
  */
 import assert from 'node:assert/strict'
-import { applyColumnsSeed, planAttach, seedColumns } from '../src/server/migrate.js'
+import { mergeFeaturePatch } from '../src/server/migrate.js'
+import { applyColumnsSeed, seedColumns } from '../src/server/migrateColumns.js'
+import { planAttach } from '../src/server/attachPlan.js'
+import { hasStudioConfigEntry } from '../src/server/inject.js'
 import { detectShadowedConfigKeys } from '../src/server/adopt.js'
 import { STUDIO_MANAGED_KEYS } from '../src/server/studioConfig.js'
 import type { StudioConfig } from '../src/shared/types.js'
@@ -263,6 +267,61 @@ ok('两边都没有 themeConfig → 空结果且不建 columns 字段', () => {
   const seed = applyColumnsSeed(proposed, {})
   assert.deepEqual(seed, {})
   assert.equal(proposed.columns, undefined)
+})
+
+console.log('[migrate] mergeFeaturePatch：勾增强功能不抹掉其它 features')
+ok('浅合并保留页脚/区块/价格/广告，只覆盖补丁里的三键', () => {
+  const base = {
+    footer: { enabled: true, copyright: '© x' },
+    ads: { enabled: true, items: [{ image: '/a.png' }] },
+    llms: { enabled: true, intro: 'old' }
+  } as unknown as StudioConfig['features']
+  const patch = { llms: { enabled: false } } as unknown as StudioConfig['features']
+  const merged = mergeFeaturePatch(base, patch)!
+  assert.equal(merged.footer?.copyright, '© x')
+  assert.equal(merged.ads?.items?.[0]?.image, '/a.png')
+  assert.equal(merged.llms?.enabled, false)
+})
+
+console.log('[inject] hasStudioConfigEntry：只认真实的 import + 展开')
+ok('完整合并入口判为已接入', () => {
+  const src = [
+    "import studioConfig from './studio.config.json'",
+    'export default defineConfig({',
+    '  ...studioConfig,',
+    "  title: 'x'",
+    '})'
+  ].join('\n')
+  assert.equal(hasStudioConfigEntry(src), true)
+})
+
+ok('注释里提到 studio.config.json 不算已接入（P0：否则会跳过建立入口）', () => {
+  const src = [
+    '// 注意：这里以前试过 studio.config.json，但已移除',
+    'export default defineConfig({ title: "x" })'
+  ].join('\n')
+  assert.equal(hasStudioConfigEntry(src), false)
+})
+
+ok('只 import 未展开不算生效', () => {
+  const src = "import studioConfig from './studio.config.json'\nexport default { title: 'x' }\n"
+  assert.equal(hasStudioConfigEntry(src), false)
+})
+
+ok('手写别名 import + 展开同样识别', () => {
+  const src = "import cfg from './studio.config.json'\nexport default { ...cfg, title: 'x' }\n"
+  assert.equal(hasStudioConfigEntry(src), true)
+})
+
+ok('import 行尾带注释 / JSON 断言时不重复注入', () => {
+  const src = [
+    "import studioConfig from './studio.config.json' // 已接入",
+    'export default defineConfig({',
+    '  ...studioConfig,',
+    "  title: 'x'",
+    '})'
+  ].join('\n')
+  assert.equal(hasStudioConfigEntry(src), true)
 })
 
 console.log(`[migrate] ${passed} 项通过`)

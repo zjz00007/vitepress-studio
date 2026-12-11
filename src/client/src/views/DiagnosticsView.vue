@@ -23,21 +23,33 @@ async function runScan(): Promise<void> {
 
 const items = computed(() => report.value?.items ?? [])
 const fixableItems = computed(() => items.value.filter((i) => i.fixable))
-const errCount = computed(() => items.value.filter((i) => i.severity === 'error').length)
-const warnCount = computed(() => items.value.filter((i) => i.severity === 'warning').length)
-const infoCount = computed(() => items.value.filter((i) => i.severity === 'info').length)
+// 一次 reduce 算完三档计数：items 可能上千条（每篇缺描述、缺标题各一条），不值得扫三遍
+const counts = computed(() =>
+  items.value.reduce(
+    (acc, item) => {
+      acc[item.severity]++
+      return acc
+    },
+    { error: 0, warning: 0, info: 0 }
+  )
+)
 
-async function runFix(): Promise<void> {
-  if (fixableItems.value.length === 0) return
+/** 表格只渲染前 50 条，超出部分在表尾明确告知，避免「总数 120、只看到 50」 */
+const DISPLAY_LIMIT = 50
+const visibleItems = computed(() => items.value.slice(0, DISPLAY_LIMIT))
+const hiddenCount = computed(() => Math.max(0, items.value.length - DISPLAY_LIMIT))
+
+function confirmFix(targets: DiagnosticItem[], title: string, content: string): void {
+  if (targets.length === 0) return
   dialog.info({
-    title: '一键修复',
-    content: `将为 ${fixableItems.value.length} 个缺少标题的页面补全 Frontmatter title，其余问题仅提示。继续？`,
+    title,
+    content,
     positiveText: '执行修复',
     negativeText: '取消',
     onPositiveClick: async () => {
       fixing.value = true
       try {
-        const res = await api.diagnosticsFix(fixableItems.value)
+        const res = await api.diagnosticsFix(targets)
         message.success(`已修复 ${res.fixed} 项，跳过 ${res.skipped} 项（需人工处理）`)
         await runScan()
       } catch (e) {
@@ -49,22 +61,20 @@ async function runFix(): Promise<void> {
   })
 }
 
+async function runFix(): Promise<void> {
+  confirmFix(
+    fixableItems.value,
+    '一键修复',
+    `将为 ${fixableItems.value.length} 个缺少标题的页面补全 Frontmatter title，其余问题仅提示。继续？`
+  )
+}
+
 function fixOne(item: DiagnosticItem): void {
-  dialog.info({
-    title: '自动修复',
-    content: `将按一级标题/文件名补全 ${item.file ?? '该页面'} 的 Frontmatter title，修复前自动备份。继续？`,
-    positiveText: '执行修复',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      try {
-        const res = await api.diagnosticsFix([item])
-        message.success(`已修复 ${res.fixed} 项`)
-        await runScan()
-      } catch (e) {
-        message.error((e as Error).message)
-      }
-    }
-  })
+  confirmFix(
+    [item],
+    '自动修复',
+    `将按一级标题/文件名补全 ${item.file ?? '该页面'} 的 Frontmatter title，修复前自动备份。继续？`
+  )
 }
 
 const severityClass = (s: DiagnosticItem['severity']): string =>
@@ -83,9 +93,9 @@ const severityText = (s: DiagnosticItem['severity']): string =>
           {{ report ? items.length : '—' }}
         </div>
       </div>
-      <div class="summary-item"><div class="summary-label">错误</div><div class="summary-value">{{ report ? errCount : '—' }}</div></div>
-      <div class="summary-item"><div class="summary-label">警告</div><div class="summary-value">{{ report ? warnCount : '—' }}</div></div>
-      <div class="summary-item"><div class="summary-label">建议</div><div class="summary-value">{{ report ? infoCount : '—' }}</div></div>
+      <div class="summary-item"><div class="summary-label">错误</div><div class="summary-value">{{ report ? counts.error : '—' }}</div></div>
+      <div class="summary-item"><div class="summary-label">警告</div><div class="summary-value">{{ report ? counts.warning : '—' }}</div></div>
+      <div class="summary-item"><div class="summary-label">建议</div><div class="summary-value">{{ report ? counts.info : '—' }}</div></div>
       <div class="spacer" />
       <span v-if="report" class="tag" :class="items.length === 0 ? 'green' : 'orange'">
         {{ items.length === 0 ? '未发现问题' : `共扫描 ${report.pageCount} 个页面` }}
@@ -116,7 +126,7 @@ const severityText = (s: DiagnosticItem['severity']): string =>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(item, i) in items.slice(0, 50)" :key="i">
+            <tr v-for="item in visibleItems" :key="`${item.kind}|${item.file ?? ''}|${item.message}`">
               <td><span class="tag" :class="severityClass(item.severity)">{{ severityText(item.severity) }}</span></td>
               <td class="cell-path">{{ item.file || '—' }}</td>
               <td>{{ item.message }}</td>
@@ -131,7 +141,10 @@ const severityText = (s: DiagnosticItem['severity']): string =>
         </table>
       </div>
       <div class="table-foot">
-        <div class="hint">「一键修复」仅自动补全缺失的 title，修复前自动备份。</div>
+        <div class="hint">
+          「一键修复」仅自动补全缺失的 title，修复前自动备份。
+          <span v-if="hiddenCount > 0">当前仅显示前 {{ DISPLAY_LIMIT }} 项，另有 {{ hiddenCount }} 项未展示。</span>
+        </div>
       </div>
     </div>
   </div>

@@ -8,7 +8,7 @@ import {
   createDiscreteApi,
   type DropdownOption
 } from 'naive-ui'
-import { countSidebarLinks, initNavUids, linkLabel } from '../lib/nav'
+import { countSidebarLinks, createPageLabelResolver, initNavUids } from '../lib/nav'
 import { markDirty, useStudio } from '../store'
 import type { SidebarItem } from '../../../shared/types'
 
@@ -33,9 +33,8 @@ const { dialog } = createDiscreteApi(['dialog'])
 const studio = useStudio()
 const depth = computed(() => props.depth ?? 0)
 
-function labelOf(link?: string): string {
-  return linkLabel(link, studio.pages)
-}
+/** 页面树只在 loadAll 后整体替换；resolver 内部按 pages 身份缓存 Map，逐条目调用是 O(1) */
+const labelOf = computed(() => createPageLabelResolver(studio.pages))
 
 function moreOptions(item: SidebarItem): DropdownOption[] {
   const options: DropdownOption[] = []

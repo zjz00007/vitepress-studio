@@ -15,17 +15,10 @@ import CreatePostModal from '../components/CreatePostModal.vue'
 import PublishModal from '../components/PublishModal.vue'
 import ConfigSaveBar from '../components/ConfigSaveBar.vue'
 import { api, ApiError } from '../api'
-import {
-  onSyncEvent,
-  useStudio,
-  refreshFiles,
-  openPostEditor,
-  cleanConfig,
-  markDirty,
-  onSaved
-} from '../store'
-import { columnOptions } from '../lib/columns'
-import type { PostSummary, PublishPreviewResponse, SidebarItem } from '../../../shared/types'
+import { onSyncEvent, useStudio, refreshFiles, refreshPages, openPostEditor } from '../store'
+import { columnOptions, createColumnLabelResolver } from '../lib/columns'
+import { applyPublishPreview, hasPublishChanges, previewPublish } from '../composables/publishFlow'
+import type { PostSummary, PublishPreviewResponse } from '../../../shared/types'
 
 const { dialog, message } = createDiscreteApi(['dialog', 'message'])
 const studio = useStudio()
@@ -35,7 +28,7 @@ const studio = useStudio()
 const posts = ref<PostSummary[]>([])
 const postsLoading = ref(false)
 const keyword = ref('')
-const dirFilter = ref<string | null>(null)
+const dirFilter = ref<string | null>(studio.contentDirFilter)
 const showCreate = ref(false)
 
 async function loadPosts(): Promise<void> {
@@ -51,22 +44,43 @@ async function loadPosts(): Promise<void> {
 
 onMounted(() => void loadPosts())
 
-// 目录筛选：与新增文章「所属栏目」共用统一栏目逻辑；「全部文章」覆盖根目录与所有栏目
-const dirOptions = computed(() => [
-  { label: '全部文章', value: '' },
-  ...columnOptions(studio.pages, studio.config.columns).filter((o) => o.value !== '')
-])
+/** 文章所属栏目显示名：最长前缀命中中文名，否则回退完整目录路径（与栏目管理同一套解析器） */
+const columnLabelOf = computed(() => createColumnLabelResolver(studio.config.columns, 'full'))
 
-/** 文章所属栏目显示名：优先命中已配置中文名的栏目路由 */
+// 目录筛选：与新增文章「所属栏目」共用统一栏目逻辑；「全部文章」覆盖根目录与所有栏目
+const dirOptions = computed(() => {
+  const opts = [
+    { label: '全部文章', value: '' },
+    ...columnOptions(studio.pages, studio.config.columns).filter((o) => o.value !== '')
+  ]
+  // 纯聚合目录（自身无 md，只有子栏目文章）不在 pages 的「文件节点」判定里，
+  // 但栏目管理会列出来；「查看」带入时补一个选项，避免下拉显示空白。
+  const known = new Set(opts.map((o) => o.value))
+  for (const dir of Object.keys(studio.config.columns ?? {})) {
+    if (known.has(dir)) continue
+    known.add(dir)
+    opts.push({
+      label: columnLabelOf.value(dir),
+      value: dir,
+      depth: dir.split('/').length - 1
+    })
+  }
+  // 未配置中文名的聚合目录：从文章路径补祖先目录（有子文章但自身没有 md）
+  for (const p of posts.value) {
+    const parts = p.relPath.split('/')
+    for (let i = 1; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join('/')
+      if (known.has(dir)) continue
+      known.add(dir)
+      opts.push({ label: columnLabelOf.value(dir), value: dir, depth: i - 1 })
+    }
+  }
+  return opts
+})
+
 function columnLabel(p: PostSummary): string {
   const dir = p.relPath.includes('/') ? p.relPath.slice(0, p.relPath.lastIndexOf('/')) : ''
-  if (dir) {
-    const routes = Object.keys(studio.config.columns ?? {}).sort((a, b) => b.length - a.length)
-    const hit = routes.find((r) => dir === r || dir.startsWith(r + '/'))
-    if (hit) return studio.config.columns?.[hit]?.label ?? hit
-    return dir.split('/')[0]
-  }
-  return '（根目录）'
+  return columnLabelOf.value(dir)
 }
 
 const filteredPosts = computed(() => {
@@ -84,17 +98,28 @@ const filteredPosts = computed(() => {
 const PAGE_SIZE = 20
 const page = ref(1)
 
-const pagedPosts = computed(() => {
-  const total = filteredPosts.value.length
-  const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE))
-  if (page.value > maxPage) page.value = maxPage
-  return filteredPosts.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
-})
+const pagedPosts = computed(() =>
+  filteredPosts.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
+)
 
 // 搜索 / 栏目筛选变化时回到第一页
 watch([keyword, dirFilter], () => {
   page.value = 1
 })
+
+// 记住当前筛选：离开编辑页返回列表时保持；从菜单进入会由 navigate() 清空
+watch(dirFilter, (dir) => {
+  studio.contentDirFilter = dir || null
+})
+
+// 结果变少导致当前页越界时收敛到最后一页（computed 内不写状态）
+watch(
+  () => filteredPosts.value.length,
+  (total) => {
+    const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE))
+    if (page.value > maxPage) page.value = maxPage
+  }
+)
 
 function formatTime(iso: string): string {
   const d = new Date(iso)
@@ -108,9 +133,9 @@ function openPost(relPath: string): void {
   openPostEditor(relPath)
 }
 
-// 文章创建成功：刷新列表并直接进入编辑页
-async function onPostCreated(relPath: string): Promise<void> {
-  await loadPosts()
+// 文章创建成功：CreatePostModal 已刷新 files/pages，直接进入编辑页
+// （列表组件会随视图切换卸载，这里再拉一次 /api/posts 是白费请求）
+function onPostCreated(relPath: string): void {
   openPost(relPath)
 }
 
@@ -160,8 +185,8 @@ function doRename(): void {
       try {
         const res = await api.renameFile({ from: m.from, to: target })
         renameModal.value.visible = false
-        await refreshFiles()
-        await loadPosts()
+        // 移动可能新建/清空目录，筛选下拉依赖 pages，必须一起刷新
+        await Promise.all([refreshFiles(), refreshPages(), loadPosts()])
         message.success(`已移动${res.linksFixed > 0 ? `，并修正 ${res.linksFixed} 处内部链接` : ''}`)
       } catch (e) {
         message.error((e as Error).message)
@@ -179,8 +204,7 @@ function doDelete(p: PostSummary): void {
     onPositiveClick: async () => {
       try {
         await api.deleteFile(p.relPath)
-        await refreshFiles()
-        await loadPosts()
+        await Promise.all([refreshFiles(), refreshPages(), loadPosts()])
         message.success('已删除')
       } catch (e) {
         message.error((e as Error).message)
@@ -198,33 +222,21 @@ const publishState = ref<{
   publishing: boolean
 }>({ show: false, relPath: '', preview: null, publishing: false })
 
-/** 读取客户端当前侧边栏中某前缀的条目（不改动 store，可能含未保存修改） */
-function clientSidebarFor(prefix: string): SidebarItem[] {
-  const sb = studio.config.themeConfig?.sidebar
-  const rec = (
-    Array.isArray(sb) ? { '/': sb } : sb && typeof sb === 'object' ? sb : {}
-  ) as Record<string, SidebarItem[]>
-  return rec[prefix] ?? []
-}
-
 async function tryPublish(p: PostSummary): Promise<void> {
   try {
-    const check = await api.publishCheck({ relPath: p.relPath, columns: studio.config.columns })
-    if (!check.applicable) {
-      message.info(check.reason ?? '该文章不适用于栏目发布')
-      return
-    }
-    if (!check.needsPublish && check.sidebar.addedCount === 0) {
+    // 只调一次 preview（此前先 check 再 preview，服务端会把同一批文件扫两遍）
+    const preview = await previewPublish(p.relPath)
+    if (!hasPublishChanges(preview)) {
       message.info('该文章已收录到栏目页与侧边栏，无需重复发布')
       return
     }
-    const preview = await api.publishPreview({
-      relPath: p.relPath,
-      sidebarExisting: clientSidebarFor(check.sidebar.prefix),
-      columns: studio.config.columns
-    })
     publishState.value = { show: true, relPath: p.relPath, preview, publishing: false }
   } catch (e) {
+    // 根目录文章 / index.md 等不适用场景由服务端以 400 说明
+    if (e instanceof ApiError && e.status === 400) {
+      message.info(e.message)
+      return
+    }
     message.error((e as Error).message)
   }
 }
@@ -234,59 +246,11 @@ async function confirmPublish(): Promise<void> {
   if (!pv) return
   publishState.value.publishing = true
   try {
-    // 1. 栏目页文章列表（目标页 + 父栏目聚合页；服务端自动备份 + 多文件乐观锁）
-    const indexBaseHashes = Object.fromEntries(
-      (pv.indexWrites ?? []).map((w) => [w.relPath, w.hash])
-    )
-    const res = await api.publishApply({
-      relPath: publishState.value.relPath,
-      indexBaseHash: pv.indexHash,
-      indexBaseHashes,
-      columns: studio.config.columns
-    })
-    // 2. 侧边栏收录（走配置保存流；已注入时直接应用，否则进页面底部「保存」按钮）
-    let sidebarNote = ''
-    if (pv.sidebar.addedCount > 0) {
-      const tc = studio.config.themeConfig ?? (studio.config.themeConfig = {})
-      const rec = (
-        Array.isArray(tc.sidebar) ? { '/': tc.sidebar } : (tc.sidebar ?? {})
-      ) as Record<string, SidebarItem[]>
-      rec[pv.sidebar.prefix] = pv.sidebar.mergedItems
-      tc.sidebar = rec
-      if (studio.injected || studio.managed) {
-        try {
-          await api.applyConfig({ config: cleanConfig(studio.config), baseHash: studio.baseHash })
-          const cfg = await api.getConfig()
-          onSaved(cfg.hash)
-        } catch (e) {
-          if (e instanceof ApiError && e.status === 409) {
-            markDirty()
-            sidebarNote = '；侧边栏配置冲突，请在页面底部「保存」按钮处理'
-          } else {
-            throw e
-          }
-        }
-      } else {
-        markDirty()
-        sidebarNote = '；侧边栏变更已加入待保存列表，请点击底部「保存」确认'
-      }
-    }
-    publishState.value.preview = null
-    publishState.value.show = false
-    const dirLabel = studio.config.columns?.[pv.dir]?.label ?? pv.dir
-    const indexNote =
-      res.indexWrites.length === 0
-        ? pv.autoList
-          ? ''
-          : '（已关闭自动列表，未修改栏目页）'
-        : res.created
-          ? '（已创建栏目页）'
-          : `（已更新 ${res.indexWrites.length} 个栏目页）`
-    message.success(`已发布到「${dirLabel}」栏目${indexNote}${sidebarNote}`, {
-      duration: 6000
-    })
-    await refreshFiles()
-    await loadPosts()
+    const result = await applyPublishPreview(publishState.value.relPath, pv)
+    publishState.value = { show: false, relPath: '', preview: null, publishing: false }
+    message.success(result.message, { duration: 6000 })
+    if (result.warning) message.warning(result.warning, { duration: 8000 })
+    await Promise.all([refreshFiles(), loadPosts()])
   } catch (e) {
     message.error((e as Error).message)
   } finally {
@@ -330,6 +294,7 @@ onUnmounted(() => {
           @update:value="(v: string | null) => (dirFilter = v)"
         />
         <div class="spacer" />
+        <span v-if="postsLoading" class="small muted">加载中…</span>
         <span class="small muted">共 {{ filteredPosts.length }} 篇</span>
         <NButton size="small" type="primary" @click="showCreate = true">新增文章</NButton>
       </div>

@@ -2,28 +2,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { StringDecoder } from 'node:string_decoder'
 import { spawnSafe } from './shell.js'
-import type { SmokeResult } from '../shared/types.js'
+import type { BuildStats, BuildStatusResponse, SmokeResult } from '../shared/types.js'
 
-export interface BuildStats {
-  /** HTML 页面数 */
-  pages: number
-  /** 产物总大小（字节） */
-  totalBytes: number
-  /** 按扩展名占比 */
-  byExt: Array<{ ext: string; files: number; bytes: number }>
-}
-
-export interface BuildStatus {
-  running: boolean
-  /** null = 从未构建；true/false = 最近一次构建结果（以退出码为唯一依据） */
-  lastResult: boolean | null
-  exitCode: number | null
-  logs: string[]
-  startedAt: string | null
-  finishedAt: string | null
-  stats: BuildStats | null
-}
+/** 前后端共用的状态类型；保留别名供 scripts/build.test.ts 引用 */
+export type BuildStatus = BuildStatusResponse
+export type { BuildStats }
 
 const MAX_LOG_LINES = 400
 
@@ -96,18 +81,31 @@ export class BuildScheduler {
     }
     this.child = child
 
+    // 行缓冲 + StringDecoder：一行可能跨两个 data chunk，UTF-8 多字节字符也可能被截断
+    const decoder = new StringDecoder('utf8')
+    let pending = ''
+    const pushLog = (line: string): void => {
+      if (!line.trim()) return
+      this.logs.push(line)
+      // 只保留最近 MAX_LOG_LINES 行（status() 对外也是这个窗口）
+      if (this.logs.length > MAX_LOG_LINES) this.logs = this.logs.slice(-MAX_LOG_LINES)
+    }
     const append = (chunk: Buffer): void => {
-      for (const line of chunk.toString().split(/\r?\n/)) {
-        if (line.trim()) this.logs.push(line)
-      }
-      if (this.logs.length > MAX_LOG_LINES * 2) this.logs = this.logs.slice(-MAX_LOG_LINES)
+      pending += decoder.write(chunk)
+      const lines = pending.split(/\r?\n/)
+      pending = lines.pop() ?? ''
+      for (const line of lines) pushLog(line)
     }
     let finished = false
-    const finish = (code: number | null, error?: Error): void => {
+    const finish = async (code: number | null, error?: Error): Promise<void> => {
       if (finished) return
       finished = true
+      // 退出时把解码器 / 行缓冲里最后一段没换行的内容补进日志
+      pending += decoder.end()
+      if (pending) pushLog(pending)
+      pending = ''
       if (error) {
-        this.logs.push(`构建进程启动失败: ${error.message}`)
+        pushLog(`构建进程启动失败: ${error.message}`)
         this.exitCode = null
         this.lastResult = false
       } else {
@@ -116,8 +114,13 @@ export class BuildScheduler {
         this.lastResult = code === 0
       }
       this.finishedAt = new Date().toISOString()
-      if (this.lastResult) this.stats = this.collectStats()
       if (this.child === child) this.child = null
+      // 产物统计异步完成：大站点几千个文件时不能同步 stat 卡死事件循环
+      try {
+        this.stats = this.lastResult ? await this.collectStats() : null
+      } catch {
+        this.stats = null
+      }
       const cbs = [...this.onDone]
       this.onDone = []
       for (const cb of cbs) cb(this.lastResult)
@@ -126,8 +129,8 @@ export class BuildScheduler {
     // 合并捕获 stdout 与 stderr，不根据输出流关键词判断成败
     child.stdout?.on('data', append)
     child.stderr?.on('data', append)
-    child.on('error', (e) => finish(null, e))
-    child.on('exit', (code) => finish(code))
+    child.on('error', (e) => { void finish(null, e) })
+    child.on('exit', (code) => { void finish(code) })
     return this.status()
   }
 
@@ -190,39 +193,59 @@ export class BuildScheduler {
   }
 
   /** 构建完成后统计：页面数、总大小、各扩展名占比 */
-  private collectStats(): BuildStats {
+  private async collectStats(): Promise<BuildStats> {
     const dist = this.distDir()
     const byExt = new Map<string, { files: number; bytes: number }>()
+    const files: string[] = []
     let pages = 0
     let totalBytes = 0
-    const walk = (dir: string, depth: number): void => {
+
+    const walk = async (dir: string, depth: number): Promise<void> => {
       if (depth > 12) return
       let entries: fs.Dirent[]
       try {
-        entries = fs.readdirSync(dir, { withFileTypes: true })
+        entries = await fs.promises.readdir(dir, { withFileTypes: true })
       } catch {
         return
       }
+      const subdirs: string[] = []
       for (const e of entries) {
         const full = path.join(dir, e.name)
-        if (e.isDirectory()) {
-          walk(full, depth + 1)
-        } else if (e.isFile()) {
-          let size = 0
-          try {
-            size = fs.statSync(full).size
-          } catch { /* ignore */ }
-          const ext = (path.extname(e.name) || '(无扩展名)').toLowerCase()
-          const cur = byExt.get(ext) ?? { files: 0, bytes: 0 }
-          cur.files++
-          cur.bytes += size
-          byExt.set(ext, cur)
-          totalBytes += size
-          if (ext === '.html') pages++
-        }
+        if (e.isDirectory()) subdirs.push(full)
+        else if (e.isFile()) files.push(full)
       }
+      await Promise.all(subdirs.map((sub) => walk(sub, depth + 1)))
     }
-    if (fs.existsSync(dist)) walk(dist, 0)
+    try {
+      await walk(dist, 0)
+    } catch {
+      // dist 不存在时按空产物返回
+    }
+
+    // stat 分批并发，避免几千个文件同时打开句柄
+    const STAT_CONCURRENCY = 64
+    for (let i = 0; i < files.length; i += STAT_CONCURRENCY) {
+      const chunk = files.slice(i, i + STAT_CONCURRENCY)
+      const sizes = await Promise.all(
+        chunk.map(async (file) => {
+          try {
+            return (await fs.promises.stat(file)).size
+          } catch {
+            return 0
+          }
+        })
+      )
+      chunk.forEach((file, index) => {
+        const ext = (path.extname(file) || '(无扩展名)').toLowerCase()
+        const cur = byExt.get(ext) ?? { files: 0, bytes: 0 }
+        cur.files++
+        cur.bytes += sizes[index]
+        byExt.set(ext, cur)
+        totalBytes += sizes[index]
+        if (ext === '.html') pages++
+      })
+    }
+
     return {
       pages,
       totalBytes,

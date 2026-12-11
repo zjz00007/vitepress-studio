@@ -23,7 +23,16 @@ const studio = useStudio()
 const { message } = createDiscreteApi(['message'])
 
 type Step = 'env' | 'form' | 'confirm' | 'run' | 'done'
+const STEPS: readonly Step[] = ['env', 'form', 'confirm', 'run', 'done']
+const STEP_LABELS: Record<Step, string> = {
+  env: '环境检查',
+  form: '项目信息',
+  confirm: '确认命令',
+  run: '执行搭建',
+  done: '完成'
+}
 const step = ref<Step>('env')
+const currentStepIndex = computed(() => STEPS.indexOf(step.value))
 const env = ref<SetupEnvResponse | null>(null)
 const envLoading = ref(true)
 
@@ -94,12 +103,16 @@ const elapsedText = computed(() => {
   const m = Math.floor(s / 60)
   return m > 0 ? `${m} 分 ${String(s % 60).padStart(2, '0')} 秒` : `${s} 秒`
 })
-function startTick(): void {
-  elapsedSec.value = 0
-  if (tickTimer) clearInterval(tickTimer)
-  tickTimer = setInterval(() => {
-    elapsedSec.value += 1
-  }, 1000)
+/** 从服务端 startedAt 起算，刷新页面恢复「执行中」时不至于把计时清零 */
+function startTick(startedAt?: string | null): void {
+  stopTick()
+  const parsed = startedAt ? Date.parse(startedAt) : NaN
+  const origin = Number.isNaN(parsed) ? Date.now() : parsed
+  const tick = (): void => {
+    elapsedSec.value = Math.max(0, Math.floor((Date.now() - origin) / 1000))
+  }
+  tick()
+  tickTimer = setInterval(tick, 1000)
 }
 function stopTick(): void {
   if (tickTimer) {
@@ -117,23 +130,35 @@ const phaseLabel: Record<string, string> = {
   idle: '准备中'
 }
 
+function stopPoll(): void {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+/** 轮询服务端状态；startSetup 与「刷新页面后恢复执行中」共用 */
+function startPolling(): void {
+  stopPoll()
+  pollTimer = setInterval(async () => {
+    try {
+      status.value = await api.setupStatus()
+      await scrollLogs()
+      if (!status.value.running) {
+        stopPoll()
+        stopTick()
+        if (status.value.result) await finish()
+      }
+    } catch { /* 轮询瞬时失败忽略 */ }
+  }, 2000)
+}
+
 async function startSetup(): Promise<void> {
   step.value = 'run'
   startTick()
   try {
     status.value = await api.setupStart({ ...form.value, siteDir: form.value.siteDir.trim() } as SetupOptions)
-    pollTimer = setInterval(async () => {
-      try {
-        status.value = await api.setupStatus()
-        await scrollLogs()
-        if (!status.value.running) {
-          if (pollTimer) clearInterval(pollTimer)
-          pollTimer = null
-          stopTick()
-          if (status.value.result) await finish()
-        }
-      } catch { /* 轮询瞬时失败忽略 */ }
-    }, 2000)
+    startPolling()
   } catch (e) {
     stopTick()
     message.error((e as Error).message)
@@ -176,9 +201,28 @@ async function recheck(): Promise<void> {
   }
 }
 
-onMounted(() => void checkEnv())
+onMounted(async () => {
+  void checkEnv()
+  // 刷新页面时服务端可能仍在搭建（或已完成）：按真实状态恢复步骤，避免用户重复点「开始执行」
+  try {
+    const st = await api.setupStatus()
+    if (st.running) {
+      status.value = st
+      step.value = 'run'
+      startTick(st.startedAt)
+      startPolling()
+    } else if (st.phase === 'done' && st.result) {
+      status.value = st
+      await finish()
+    } else if (st.phase === 'failed') {
+      status.value = st
+      step.value = 'run'
+    }
+  } catch { /* 没有历史状态时按环境检查开始 */ }
+})
+
 onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  stopPoll()
   stopTick()
 })
 </script>
@@ -196,13 +240,10 @@ onBeforeUnmount(() => {
 
       <!-- 步骤条 -->
       <div class="wizard-steps">
-        <template v-for="(s, i) in (['env', 'form', 'confirm', 'run', 'done'] as Step[])" :key="s">
-          <div v-if="i > 0" class="wizard-step-line" :class="{ on: step !== 'env' && i <= ['env', 'form', 'confirm', 'run', 'done'].indexOf(step) }" />
-          <div
-            class="wizard-step"
-            :class="{ on: ['env', 'form', 'confirm', 'run', 'done'].indexOf(step) >= i, cur: step === s }"
-          >
-            {{ i + 1 }} {{ { env: '环境检查', form: '项目信息', confirm: '确认命令', run: '执行搭建', done: '完成' }[s] }}
+        <template v-for="(s, i) in STEPS" :key="s">
+          <div v-if="i > 0" class="wizard-step-line" :class="{ on: currentStepIndex >= i }" />
+          <div class="wizard-step" :class="{ on: currentStepIndex >= i, cur: step === s }">
+            {{ i + 1 }} {{ STEP_LABELS[s] }}
           </div>
         </template>
       </div>

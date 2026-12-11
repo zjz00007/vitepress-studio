@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { NButton, NEmpty, NModal, NRadioGroup, NRadioButton, NSpin, NUpload, createDiscreteApi, type UploadFileInfo } from 'naive-ui'
+import { ref, watch } from 'vue'
+import { NButton, NEmpty, NModal, NRadioGroup, NRadioButton, NSpin, NUpload } from 'naive-ui'
 import { api } from '../api'
-import type { ImageCategory, ImageItem } from '../../../shared/types'
+import { useImageLibrary } from '../composables/useImageLibrary'
+import type { ImageItem } from '../../../shared/types'
 
 const props = defineProps<{
   show: boolean
@@ -14,34 +15,23 @@ const emit = defineEmits<{
   (e: 'insert', url: string): void
 }>()
 
-const { message, dialog } = createDiscreteApi(['message', 'dialog'])
+// 上传 / 过滤 / 删除逻辑与媒体资源整页同源，见 composables/useImageLibrary.ts
+const {
+  loading,
+  uploading,
+  filter,
+  filtered,
+  uploadTargetHint,
+  refresh,
+  formatSize,
+  formatCategory,
+  onUploadChange,
+  onDrop,
+  confirmDelete
+} = useImageLibrary()
 
-const images = ref<ImageItem[]>([])
-const loading = ref(false)
-const uploading = ref(false)
-/** 当前浏览的分类筛选（同时决定上传目标） */
-const filter = ref<'all' | ImageCategory>('all')
 /** 下方「预览」按钮打开的图片预览 */
 const previewItem = ref<ImageItem | null>(null)
-
-const CATEGORIES: Array<{ value: Exclude<ImageCategory, ''>; label: string }> = [
-  { value: 'content', label: '内容图' },
-  { value: 'assets', label: '素材' }
-]
-
-const filtered = computed(() => {
-  if (filter.value === 'all') return images.value
-  return images.value.filter((img) => img.category === filter.value)
-})
-
-/** 上传目标：选中「内容图/素材」时上传到该分类，否则默认内容图 */
-const uploadTarget = computed<Exclude<ImageCategory, ''>>(() =>
-  filter.value === 'assets' || filter.value === 'content' ? filter.value : 'content'
-)
-
-const uploadTargetHint = computed(() =>
-  filter.value === 'assets' || filter.value === 'content' ? '' : '（未选分类时默认为内容图）'
-)
 
 watch(
   () => props.show,
@@ -49,74 +39,6 @@ watch(
     if (v) void refresh()
   }
 )
-
-async function refresh(): Promise<void> {
-  loading.value = true
-  try {
-    const r = await api.listImages()
-    images.value = r.images
-  } catch (e) {
-    message.error((e as Error).message)
-  } finally {
-    loading.value = false
-  }
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
-
-function formatCategory(cat: ImageCategory): string {
-  if (cat === 'assets') return '素材'
-  if (cat === 'content') return '内容图'
-  return '未分类'
-}
-
-function formatDate(iso: string): string {
-  return iso.slice(0, 16).replace('T', ' ')
-}
-
-// ---------- 上传（多选 + 拖拽） ----------
-
-async function uploadFiles(files: File[]): Promise<void> {
-  const imgs = files.filter((f) => f.type.startsWith('image/'))
-  if (imgs.length === 0) return
-  uploading.value = true
-  let ok = 0
-  try {
-    for (const file of imgs) {
-      const buf = await file.arrayBuffer()
-      let binary = ''
-      const bytes = new Uint8Array(buf)
-      const chunk = 0x8000
-      for (let i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-      }
-      await api.uploadImage({ filename: file.name, data: btoa(binary), category: uploadTarget.value })
-      ok++
-    }
-    const label = CATEGORIES.find((c) => c.value === uploadTarget.value)?.label ?? ''
-    message.success(`已上传 ${ok} 张图片到 public/images/${uploadTarget.value}（${label}），文件名已自动重命名`)
-    filter.value = uploadTarget.value
-    await refresh()
-  } catch (e) {
-    message.error(`上传失败: ${(e as Error).message}`)
-  } finally {
-    uploading.value = false
-  }
-}
-
-function onUploadChange(options: { fileList: UploadFileInfo[] }): void {
-  const files = options.fileList.map((f) => f.file).filter((f): f is File => Boolean(f))
-  if (files.length > 0) void uploadFiles(files)
-}
-
-function onDrop(e: DragEvent): void {
-  const files = Array.from(e.dataTransfer?.files ?? [])
-  if (files.length > 0) void uploadFiles(files)
-}
 
 // ---------- 单张操作 ----------
 
@@ -127,25 +49,6 @@ function insertImage(item: ImageItem): void {
 
 function openPreview(item: ImageItem): void {
   previewItem.value = item
-}
-
-function confirmDelete(item: ImageItem): void {
-  dialog.warning({
-    title: '删除图片',
-    content: `确定删除「${item.name}」吗？删除前会自动备份，可在「备份管理」回滚。若文章仍在引用该图片，请先检查对应页面。`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      try {
-        await api.deleteImage({ path: item.path })
-        message.success(`已删除 ${item.name}`)
-        await refresh()
-      } catch (e) {
-        message.error(`删除失败: ${(e as Error).message}`)
-        return false
-      }
-    }
-  })
 }
 </script>
 

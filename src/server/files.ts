@@ -149,6 +149,11 @@ export class FileManager {
     return collectMarkdown(this.srcDirAbs)
   }
 
+  /** 文档根目录绝对路径（栏目结构扫描等只读操作用） */
+  get rootDir(): string {
+    return this.srcDirAbs
+  }
+
   /** 绝对路径转相对 srcDir 的 POSIX 路径 */
   relPathOf(abs: string): string {
     return toPosix(path.relative(this.srcDirAbs, abs))

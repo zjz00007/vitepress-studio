@@ -2,46 +2,40 @@
 import { computed, onMounted, ref } from 'vue'
 import { NButton, createDiscreteApi } from 'naive-ui'
 import { api } from '../api'
-import type { BuildStatusResponse, DeployPlatform, DeployPreviewResponse } from '../../../shared/types'
+import { useBuildArtifacts } from '../composables/useBuildArtifacts'
+import type { DeployPlatform, DeployPreviewResponse } from '../../../shared/types'
 
 const { message, dialog } = createDiscreteApi(['message', 'dialog'])
 
 // 构建产物状态（FTP 上传依赖 zip，需要知道上次构建是否成功）
-const status = ref<BuildStatusResponse | null>(null)
-const zipping = ref(false)
+const { status, zipping, downloadZip } = useBuildArtifacts()
 const zipPath = ref('')
 
-async function refresh(): Promise<void> {
-  try {
-    status.value = await api.buildStatus()
-  } catch { /* ignore */ }
-}
-
 async function zip(): Promise<void> {
-  zipping.value = true
   try {
-    const res = await api.buildZip()
+    const res = await downloadZip()
     zipPath.value = res.zipPath
     message.success(`已下载 ${res.name}`)
   } catch (e) {
     message.error((e as Error).message)
-  } finally {
-    zipping.value = false
   }
 }
 
 // ---------- 部署配置生成 ----------
 
-const platforms = ref<Array<{ key: DeployPlatform; title: string; desc: string }>>([
+const platforms: Array<{ key: DeployPlatform; title: string; desc: string }> = [
   { key: 'github-pages', title: 'GitHub Pages', desc: '生成 GitHub Actions workflow' },
   { key: 'vercel', title: 'Vercel', desc: '生成 vercel.json' },
   { key: 'netlify', title: 'Netlify', desc: '生成 netlify.toml' }
-])
+]
 
 const platform = ref<DeployPlatform>('github-pages')
 const preview = ref<DeployPreviewResponse | null>(null)
 const previewing = ref(false)
 const applying = ref(false)
+
+/** 预览请求序号：快速切换平台时只认最后一次响应，避免 A 的内容覆盖 B */
+let previewSeq = 0
 
 async function selectPlatform(key: DeployPlatform): Promise<void> {
   if (platform.value === key && preview.value) return
@@ -51,13 +45,15 @@ async function selectPlatform(key: DeployPlatform): Promise<void> {
 }
 
 async function loadPreview(): Promise<void> {
+  const seq = ++previewSeq
   previewing.value = true
   try {
-    preview.value = await api.deployPreview(platform.value)
+    const res = await api.deployPreview(platform.value)
+    if (seq === previewSeq) preview.value = res
   } catch (e) {
-    message.error((e as Error).message)
+    if (seq === previewSeq) message.error((e as Error).message)
   } finally {
-    previewing.value = false
+    if (seq === previewSeq) previewing.value = false
   }
 }
 
@@ -98,7 +94,6 @@ const rocketIcon =
   '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>'
 
 onMounted(() => {
-  void refresh()
   void loadPreview()
 })
 </script>
@@ -139,6 +134,14 @@ onMounted(() => {
         <span class="card-sub mono">{{ preview ? preview.files.map((f) => f.path).join(' · ') : '' }}</span>
       </div>
       <template v-if="preview">
+        <div
+          v-for="(warning, i) in preview.warnings ?? []"
+          :key="i"
+          class="hint"
+          style="color: var(--warning); margin-bottom: 12px"
+        >
+          ⚠ {{ warning }}
+        </div>
         <div v-for="f in preview.files" :key="f.path" style="margin-bottom: 14px">
           <div class="small muted mono" style="margin-bottom: 6px">{{ f.path }}</div>
           <pre class="code" style="max-height: 300px">{{ f.content }}</pre>

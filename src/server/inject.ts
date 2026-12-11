@@ -18,9 +18,42 @@ export interface InjectResult {
 
 const IMPORT_LINE = `import studioConfig from './studio.config.json'`
 
+/**
+ * 识别配置里是否真的写入了 Studio 合并入口。
+ *
+ * 只看「import 了 ./studio.config.json」+「展开了该标识符」，不再用
+ * `content.includes('studio.config.json')`：注释或普通字符串里提到文件名时，
+ * 后者会误判为已接入，导致迁移向导跳过建立合并入口、接管的键凭空失效。
+ */
+const STUDIO_CONFIG_IMPORT_RE =
+  /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+['"]\.\/studio\.config\.json['"][^\r\n]*$/m
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 已 import 时的本地标识符；没有 import 返回 null */
+export function studioConfigImportName(content: string): string | null {
+  const m = STUDIO_CONFIG_IMPORT_RE.exec(content)
+  return m ? m[1] : null
+}
+
+/** import 且展开了合并入口（两种都在才算真正生效） */
+export function hasStudioConfigEntry(content: string): boolean {
+  const name = studioConfigImportName(content)
+  if (!name) return false
+  return new RegExp(`\\.\\.\\.\\s*${escapeRegExp(name)}\\s*,?`).test(content)
+}
+
 export function buildInjectedContent(original: string): InjectResult {
-  if (original.includes('studio.config.json')) {
-    return { ok: false, reason: '配置文件已包含 studio.config.json 合并入口，无需重复注入。' }
+  const importedName = studioConfigImportName(original)
+  if (importedName) {
+    return hasStudioConfigEntry(original)
+      ? { ok: false, reason: '配置文件已包含 studio.config.json 合并入口，无需重复注入。' }
+      : {
+          ok: false,
+          reason: `配置文件已 import studio.config.json（标识符 ${importedName}）但未展开合并，请手动确认。`
+        }
   }
 
   // 标识符冲突检查

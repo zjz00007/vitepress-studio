@@ -3,16 +3,17 @@ import { computed, onMounted, ref } from 'vue'
 import { NButton, NEmpty, createDiscreteApi } from 'naive-ui'
 import { api } from '../api'
 import { loadAll } from '../store'
+import type { BackupRecord } from '../../../shared/types'
 
 const { dialog, message } = createDiscreteApi(['message', 'dialog'])
 
-const backups = ref<Array<{ id: string; timestamp: string; files: string[] }>>([])
-const restoring = ref(false)
+const backups = ref<BackupRecord[]>([])
+const restoringId = ref('')
 
 async function loadBackups(): Promise<void> {
   try {
     const res = await api.listBackups()
-    backups.value = res.records as typeof backups.value
+    backups.value = res.records
   } catch {
     backups.value = []
   }
@@ -32,7 +33,7 @@ async function restore(id: string): Promise<void> {
     positiveText: '回滚',
     negativeText: '取消',
     onPositiveClick: async () => {
-      restoring.value = true
+      restoringId.value = id
       try {
         const res = await api.restoreBackup(id)
         message.success(`已回滚 ${res.files.length} 个文件`)
@@ -41,7 +42,7 @@ async function restore(id: string): Promise<void> {
       } catch (e) {
         message.error((e as Error).message)
       } finally {
-        restoring.value = false
+        restoringId.value = ''
       }
     }
   })
@@ -101,7 +102,15 @@ onMounted(loadBackups)
               <td>{{ b.files.length }}</td>
               <td>
                 <div class="ops">
-                  <button type="button" class="link" :class="{ muted: restoring }" @click="restore(b.id)">回滚</button>
+                  <button
+                    type="button"
+                    class="link"
+                    :class="{ muted: restoringId !== '' }"
+                    :disabled="restoringId !== ''"
+                    @click="restore(b.id)"
+                  >
+                    {{ restoringId === b.id ? '回滚中…' : '回滚' }}
+                  </button>
                 </div>
               </td>
             </tr>

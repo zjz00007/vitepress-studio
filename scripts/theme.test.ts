@@ -89,6 +89,7 @@ ok('isValidTheme：合法结构通过', () => {
   assert.ok(isValidTheme({ preset: 'ocean', brand: { light: '#0284c7', dark: '#38bdf8' } }))
   assert.ok(isValidTheme({ compose: true }))
   assert.ok(isValidTheme({ compose: false, preset: 'ocean' }))
+  assert.ok(isValidTheme({ customCss: '.vp-doc h1 { font-size: 40px; }' }))
 })
 
 ok('isValidTheme：非外观字段与非法结构拒绝', () => {
@@ -102,6 +103,8 @@ ok('isValidTheme：非外观字段与非法结构拒绝', () => {
   assert.ok(!isValidTheme({ homeBlocks: [] }))
   assert.ok(!isValidTheme({ pricing: {} }))
   assert.ok(!isValidTheme({ ads: {} }))
+  assert.ok(!isValidTheme({ customCss: 1 }))
+  assert.ok(!isValidTheme({ customCss: ['.x{}'] }))
 })
 
 // ---------- isValidFeatures（页面内容扩展 + 构建增强） ----------
@@ -138,7 +141,9 @@ ok('isValidFeatures：合法结构通过', () => {
     ads: { enabled: true, items: [{ title: '赞助商', image: '/images/a.png', link: 'https://x', description: 'd', __uid: 'u' }] },
     llms: { enabled: true, intro: 'x' },
     seo: { perPageMeta: true, autoDescription: false },
-    sitemap: { enabled: true, lastmodFromFile: true }
+    sitemap: { enabled: true, lastmodFromFile: true },
+    robots: { enabled: true, autoSitemap: true, content: 'User-agent: *' },
+    homeOrder: ['pricing', 'cta', 'cards', 'gallery']
   }))
 })
 
@@ -172,6 +177,12 @@ ok('isValidFeatures：非法结构拒绝', () => {
   assert.ok(!isValidFeatures({ llms: { enabled: 'yes' } }))
   assert.ok(!isValidFeatures({ seo: { perPageMeta: 'yes' } }))
   assert.ok(!isValidFeatures({ sitemap: { enabled: 1 } }))
+  // 首页版式顺序：只接受已知 id、无重复、最多四项
+  assert.ok(!isValidFeatures({ homeOrder: 'cta' }))
+  assert.ok(!isValidFeatures({ homeOrder: ['cta', 'cta'] }))
+  assert.ok(!isValidFeatures({ homeOrder: ['nope'] }))
+  assert.ok(!isValidFeatures({ homeOrder: [1] }))
+  assert.ok(!isValidFeatures({ homeOrder: ['cta', 'cards', 'gallery', 'pricing', 'cta'] }))
 })
 
 // ---------- 文件规划状态机（临时目录） ----------
@@ -212,7 +223,8 @@ ok('planThemeFiles：free 态完整主题 → 入口+布局+数据+样式', () =
     const keys = [...plan.files.keys()]
     assert.ok(keys.includes('theme/index.mts'))
     assert.ok(keys.includes('theme/studio/StudioLayout.vue'))
-    assert.ok(keys.includes('theme/studio/HomeBlocks.vue'))
+    assert.ok(keys.includes('theme/studio/StudioHome.vue'))
+    assert.ok(keys.includes('theme/studio/HomeBlock.vue'))
     assert.ok(keys.includes('theme/studio/StudioPricing.vue'))
     assert.ok(keys.includes('theme/studio/StudioFooter.vue'))
     assert.ok(keys.includes('theme/studio/theme-data.mjs'))
@@ -262,27 +274,27 @@ ok('生成样式：首页区块与页脚共用官方 1152 内容列，页脚仅�
     const plan = planThemeFiles(vpDir, fullTheme)
     const css = plan.files.get('theme/studio/studio.css')!
     const layout = plan.files.get('theme/studio/StudioLayout.vue')!
-    const blocks = plan.files.get('theme/studio/HomeBlocks.vue')!
-    assert.ok(css.includes('.studio-home-blocks { padding: 0 24px; }'), '外层留白应走官方 24/48/64 断点')
-    assert.ok(css.includes('@media (min-width: 640px) { .studio-home-blocks { padding: 0 48px; } }'))
-    assert.ok(css.includes('@media (min-width: 960px) { .studio-home-blocks { padding: 0 64px; } }'))
-    assert.ok(css.includes('.studio-home-blocks-inner { max-width: 1152px; margin: 0 auto; }'), '内层须与官方 hero/features 同宽')
+    const blocks = plan.files.get('theme/studio/HomeBlock.vue')!
+    assert.ok(css.includes('.studio-home-sections { padding: 0 24px; }'), '外层留白应走官方 24/48/64 断点')
+    assert.ok(css.includes('@media (min-width: 640px) { .studio-home-sections { padding: 0 48px; } }'))
+    assert.ok(css.includes('@media (min-width: 960px) { .studio-home-sections { padding: 0 64px; } }'))
+    assert.ok(css.includes('.studio-home-sections-inner { max-width: 1152px; margin: 0 auto; }'), '内层须与官方 hero/features 同宽')
     assert.ok(css.includes('.studio-footer-inner {'), '缺少页脚内容列')
     const footerRule = css.slice(css.indexOf('.studio-footer-inner {'), css.indexOf('.studio-footer-logo'))
     assert.ok(footerRule.includes('max-width: 1152px'), '页脚应与内容区同宽，而非旧的 1280px')
     assert.ok(layout.includes("frontmatter.layout === 'home'"), '富页脚不应出现在文档页')
-    assert.ok(blocks.includes('studio-home-blocks-inner'), '区块模板缺少内容列包裹')
-    assert.ok(blocks.includes("'studio-cards-grid--' + gridCols(b.items)"), '卡片列数应随条目数变化')
+    assert.ok(blocks.includes('class="studio-block"'), '单个区块应带统一的外层区块类')
+    assert.ok(blocks.includes("'studio-cards-grid--' + gridCols(block.items)"), '卡片列数应随条目数变化')
     assert.ok(blocks.includes('studio-card-index'), '卡片应带两位序号（01/02…）')
     assert.ok(blocks.includes('padIndex(ci)'), '序号应由 padIndex 补零生成')
     assert.ok(blocks.includes('studio-gallery-caption'), '图片墙说明浮层缺失')
     // 价格方案：独立组件，推荐档高亮 + 权益包含/未包含
     const pricingVue = plan.files.get('theme/studio/StudioPricing.vue')!
     const pricingCss = css.slice(css.indexOf('.studio-pricing {'), css.indexOf('/* ---------- Studio 富页脚 ---------- */'))
-    assert.ok(layout.includes('<StudioPricing v-if="themeData.pricing" :pricing="themeData.pricing" />'), '布局应渲染价格方案')
+    assert.ok(layout.includes('<StudioHome :order="themeData.homeOrder" :blocks="themeData.homeBlocks" :pricing="themeData.pricing" />'), '布局应通过 StudioHome 按顺序渲染首页区块')
     assert.ok(pricingVue.includes('studio-plan--recommended'), '推荐档应有高亮样式')
     assert.ok(pricingVue.includes("item.included === false ? '−' : '✓'"), '权益项应区分包含/未包含')
-    assert.ok(pricingCss.includes('.studio-pricing-inner { max-width: 1152px; margin: 0 auto; }'), '价格方案应与内容列同宽')
+    assert.ok(pricingCss.includes('.studio-pricing { margin-top: 56px; }'), '价格方案只负责纵向间距，版心由 StudioHome 统一提供')
     assert.ok(pricingCss.includes('border-radius: 12px'), '套餐卡片圆角应为 12px')
     // 卡片图标：Emoji / 文本 与 图片路径必须分流渲染，否则 Emoji 会被当成坏图 src
     assert.ok(blocks.includes('studio-card-emoji'), '卡片图标应支持 Emoji / 文本渲染')
@@ -310,6 +322,59 @@ ok('planThemeFiles：free 态仅配色 → 无布局文件', () => {
     const plan = planThemeFiles(vpDir, { theme: { preset: 'ocean' } })
     assert.deepEqual([...plan.files.keys()], ['theme/index.mts', 'theme-user.ts', 'theme/studio/palette.css'])
     assert.ok(!plan.files.get('theme/index.mts')!.includes('StudioLayout'))
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：自定义 CSS 生成独立文件，入口最后引入（压过 palette / studio.css）', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const css = '.vp-doc h1 { font-size: 40px; }\n.VPNav { display: none; }'
+    const plan = planThemeFiles(vpDir, { ...fullTheme, theme: { ...fullTheme.theme, customCss: css } })
+    const entry = plan.files.get('theme/index.mts')!
+    const custom = plan.files.get('theme/studio/custom.css')
+    assert.ok(custom, '应生成 theme/studio/custom.css')
+    assert.ok(custom!.includes(THEME_MARKER), '生成文件必须带 Studio 标记，便于幂等同步/清理')
+    assert.ok(custom!.includes('.vp-doc h1 { font-size: 40px; }'))
+    assert.ok(entry.includes("import './studio/custom.css'"), '入口应引入自定义 CSS')
+    assert.ok(entry.indexOf("import './studio/palette.css'") < entry.indexOf("import './studio/custom.css'"), '自定义 CSS 必须在 palette 之后')
+    assert.ok(entry.indexOf("import './studio/studio.css'") < entry.indexOf("import './studio/custom.css'"), '自定义 CSS 必须在 studio.css 之后')
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：仅自定义 CSS（无配色/区块）也能生成入口，空白内容不生成', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const plan = planThemeFiles(vpDir, { theme: { customCss: '.x { color: red; }' } })
+    assert.deepEqual([...plan.files.keys()], ['theme/index.mts', 'theme-user.ts', 'theme/studio/custom.css'])
+    assert.ok(plan.files.get('theme/index.mts')!.includes("import './studio/custom.css'"))
+    const blank = planThemeFiles(vpDir, { theme: { customCss: '   \n  ' } })
+    assert.equal(blank.files.size, 0, '空白 CSS 不应生成空文件/空入口')
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：custom 态未融合 → 自定义 CSS 并入 head 注入文件', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
+    const plan = planThemeFiles(vpDir, { theme: { preset: 'ocean', customCss: '.VPSidebar { width: 280px; }' } })
+    assert.equal(plan.files.size, 0, 'custom 态不得写入用户主题目录')
+    assert.ok(plan.injectCss && plan.injectCss.includes('--vp-c-brand-1'), '配色仍应注入')
+    assert.ok(plan.injectCss!.includes('.VPSidebar { width: 280px; }'), '自定义 CSS 应一并注入')
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：custom + compose → 自定义 CSS 走生成文件，不再叠加注入', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
+    const plan = planThemeFiles(vpDir, { theme: { compose: true, customCss: '.studio-x { color: blue; }' } })
+    const entry = plan.files.get('theme/index.mts')!
+    assert.ok(entry.includes("import './studio/custom.css'"), '融合入口应引入自定义 CSS')
+    assert.ok(plan.files.get('theme/studio/custom.css')!.includes('.studio-x { color: blue; }'))
+    assert.ok(!entry.includes('StudioLayout'), '仅自定义 CSS 时不应替换用户 Layout')
+    assert.equal(plan.injectCss, null, '融合态不得重复注入 head')
   } finally { rmTmp(root) }
 })
 
@@ -453,7 +518,7 @@ ok('planThemeFiles：仅价格方案也生成布局，无有效套餐时不生�
     }
     const plan = planThemeFiles(vpDir, cfg)
     assert.ok(plan.files.has('theme/studio/StudioPricing.vue'), '价格方案应生成独立组件')
-    assert.ok(plan.files.get('theme/studio/StudioLayout.vue')!.includes('<StudioPricing'), '布局应挂载价格方案')
+    assert.ok(plan.files.get('theme/studio/StudioLayout.vue')!.includes('<StudioHome'), '布局应通过 StudioHome 挂载首页区块')
     const data = plan.files.get('theme/studio/theme-data.mjs')!
     assert.ok(data.includes('专业版'))
     assert.ok(data.includes('"included": true'), '包含的权益应写入 true')
@@ -463,6 +528,24 @@ ok('planThemeFiles：仅价格方案也生成布局，无有效套餐时不生�
   } finally { rmTmp(root) }
 })
 
+
+ok('planThemeFiles：首页版式顺序写入 theme-data，缺省与旧版顺序一致', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const parse = (content: string): { homeOrder: string[] } => {
+      return JSON.parse(content.slice(content.indexOf('{'), content.lastIndexOf('}') + 1))
+    }
+    const custom = planThemeFiles(vpDir, {
+      ...fullTheme,
+      features: { ...fullTheme.features, homeOrder: ['pricing', 'gallery', 'cta', 'cards'] }
+    })
+    const customData = parse(custom.files.get('theme/studio/theme-data.mjs')!)
+    assert.deepEqual(customData.homeOrder, ['pricing', 'gallery', 'cta', 'cards'])
+
+    const fallback = parse(planThemeFiles(vpDir, fullTheme).files.get('theme/studio/theme-data.mjs')!)
+    assert.deepEqual(fallback.homeOrder, ['cta', 'cards', 'gallery', 'pricing'], '缺省顺序必须等于旧版渲染顺序')
+  } finally { rmTmp(root) }
+})
 
 ok('planThemeFiles：custom 态 → 不生成文件、产出注入 CSS 与 skipped', () => {
   const { root, vpDir } = mkTmp()
@@ -482,9 +565,18 @@ ok('planThemeFiles：custom 态广告位不可用并给出提示', () => {
   try {
     fs.mkdirSync(path.join(vpDir, 'theme'), { recursive: true })
     fs.writeFileSync(path.join(vpDir, 'theme', 'index.ts'), "export default { extends: 'user-theme' }")
-    const plan = planThemeFiles(vpDir, { features: { ads: { enabled: true, items: [{ title: 'x' }] } } })
+    // 用「有图 or 有链接」的真实条目：只有 title 的历史条目不算可渲染内容（resolveFeatureState.effective=false）
+    const plan = planThemeFiles(vpDir, { features: { ads: { enabled: true, items: [{ link: 'https://x' }] } } })
     assert.equal(plan.files.size, 0)
     assert.ok(plan.skipped && plan.skipped.includes('广告位'))
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：广告条目只有历史 title 字段 → 不生成布局（与 effective 判据一致）', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const plan = planThemeFiles(vpDir, { features: { ads: { enabled: true, items: [{ title: 'x' }] } } })
+    assert.equal(plan.files.size, 0, '无图无链接的条目渲染不出卡片，不应生成布局文件')
   } finally { rmTmp(root) }
 })
 
@@ -663,19 +755,26 @@ ok('syncThemeFiles：用户覆盖入口转 custom 后，绝不删用户文件', 
   const { root, vpDir } = mkTmp()
   try {
     const backup = new BackupManager(vpDir, root)
-    syncThemeFiles(vpDir, fullTheme, backup)
+    const cfg: StudioConfig = { ...fullTheme, theme: { ...fullTheme.theme, customCss: '.my-custom { color: red; }' } }
+    syncThemeFiles(vpDir, cfg, backup)
+    // 自定义 CSS 先随生成态落盘
+    assert.ok(fs.existsSync(path.join(vpDir, 'theme', 'studio', 'custom.css')))
     // 用户改写了入口（标记没了）
     fs.writeFileSync(path.join(vpDir, 'theme', 'index.mts'), "export default { extends: 'user-theme' }")
     assert.equal(detectThemeState(vpDir), 'custom')
-    const r = syncThemeFiles(vpDir, fullTheme, backup)
+    const r = syncThemeFiles(vpDir, cfg, backup)
     // 用户入口原样保留
     assert.ok(fs.readFileSync(path.join(vpDir, 'theme', 'index.mts'), 'utf-8').includes('user-theme'))
     assert.ok(r.skipped, 'custom 态应带 skipped 说明')
-    // 注入文件产出
-    assert.ok(fs.existsSync(path.join(vpDir, '.studio', 'theme-palette.css')))
+    // 注入文件产出：配色 + 自定义 CSS 同一文件
+    const inject = path.join(vpDir, '.studio', 'theme-palette.css')
+    assert.ok(fs.existsSync(inject))
+    assert.ok(fs.readFileSync(inject, 'utf-8').includes('.my-custom { color: red; }'), '自定义 CSS 应并入注入文件')
+    // 生成的 custom.css 应被清理，避免残留 Studio 标记文件
+    assert.ok(!fs.existsSync(path.join(vpDir, 'theme', 'studio', 'custom.css')))
     // 主题清空 → 注入文件删除
     syncThemeFiles(vpDir, {}, backup)
-    assert.ok(!fs.existsSync(path.join(vpDir, '.studio', 'theme-palette.css')))
+    assert.ok(!fs.existsSync(inject))
   } finally { rmTmp(root) }
 })
 

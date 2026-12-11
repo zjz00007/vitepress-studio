@@ -8,6 +8,8 @@ export interface DeployTarget {
   platform: DeployPlatform
   /** 相对项目根的写入文件列表 */
   files: Array<{ path: string; content: string }>
+  /** 生成内容可用、但部署后可能失效的提醒 */
+  warnings?: string[]
 }
 
 export function buildDeployConfig(
@@ -20,7 +22,13 @@ export function buildDeployConfig(
 
   if (platform === 'github-pages') {
     // base 需要与仓库名匹配；未显式配置时按 /<repo>/ 推导
-    const effectiveBase = base && base !== '/' ? base : `/${pkgName}/`
+    const hasExplicitBase = Boolean(base) && base !== '/'
+    const effectiveBase = hasExplicitBase ? base : `/${pkgName}/`
+    // VitePress 不读取任何 BASE_PATH 环境变量，真正生效的是配置里的 base。
+    // 这里只能提醒用户去站点配置里改，不能在 workflow 里凭空设置。
+    const warnings = hasExplicitBase
+      ? undefined
+      : [`站点部署路径 base 当前为 "/"，GitHub Pages 项目站点通常需要 "${effectiveBase}"，否则发布后子路径资源会 404。请先在「站点配置 → 部署路径 base」中设置。`]
     const yml = `# 由 VitePress Studio 生成
 name: Deploy ${pkgName} site to Pages
 
@@ -50,9 +58,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx vitepress build ${srcDir}
-        env:
-          # 确保构建时 base 与 Pages 路径一致
-          BASE_PATH: ${effectiveBase}
       - uses: actions/configure-pages@v4
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -70,7 +75,8 @@ jobs:
 `
     return {
       platform,
-      files: [{ path: '.github/workflows/deploy.yml', content: yml }]
+      files: [{ path: '.github/workflows/deploy.yml', content: yml }],
+      warnings
     }
   }
 

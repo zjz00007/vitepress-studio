@@ -67,11 +67,12 @@ Studio 在 VitePress 原生之外提供的功能集中在「功能扩展」页�
 | 键 | 说明 |
 | --- | --- |
 | `features.homeBlocks` | 首页区块：`cta` / `cards` / `gallery`（每类固定 1 组），生成态主题渲染进 `#home-features-after` |
+| `features.homeOrder` | 首页版式顺序：`['cta','cards','gallery','pricing']` 的任意排序（可缺省/部分），由 `StudioHome` 按序渲染；缺失项自动追加到末尾 |
 | `features.pricing` | 价格方案：`enabled` + `title` / `description` + `plans[{name,icon,description,price,priceSuffix,note,buttonText,buttonLink,recommended,recommendedText,features[{text,included}]}]`，生成态主题渲染进首页 |
 | `features.footer` | 富页脚：`enabled` + `logo` / `copyright` / `icp` / `policeCode` / `links`，渲染进 `#layout-bottom` 并隐藏原生页脚；仅首页 layout 显示 |
 | `features.ads` | 自定义广告卡片：`enabled` + `items[{image,link}]`（`title/description` 为历史字段），生成态主题渲染进 `#aside-ads-before`，与 Carbon Ads 并存；custom 态不可用 |
 | `features.llms` / `seo` / `sitemap` / `robots` | 构建增强：由托管包装内嵌运行时实现，仅托管模式生效（`llms.txt` / canonical+og+自动摘要 / sitemap / robots.txt）；另无条件输出站点级派生标签 `og:type` `og:site_name` `og:locale` `theme-color`（明暗两条），`llms` 开启时补 `<link rel="describedby" href="/llms.txt">` |
-| `theme.preset` / `brand` / `compose` | 主题外观：预设、品牌主色、custom 态融合模式；**不再包含页脚/区块/价格方案/广告** |
+| `theme.preset` / `brand` / `compose` / `customCss` | 主题外观：预设、品牌主色、custom 态融合模式、自定义 CSS（等价官方 `theme/custom.css`，生成态写 `theme/studio/custom.css`，custom 非融合态经托管 head 注入）；**不再包含页脚/区块/价格方案/广告** |
 
 > 页面内容扩展（`homeBlocks` / `pricing` / `footer` / `ads`）由**生成的客户端主题文件**承载，与托管模式无关（custom 主题需启用融合模式）；构建增强由**托管运行时**承载。两类的载体不同，但统一在「功能扩展」页管理。
 
@@ -104,5 +105,11 @@ Studio 在 VitePress 原生之外提供的功能集中在「功能扩展」页�
 2. `src/server/index.ts`：把新的顶层键加入 `isValidConfig` 白名单与结构校验。
 3. `src/server/project.ts`：把新的顶层键加入 `STUDIO_MANAGED_KEYS`，用于提示 `config.mts` 遮蔽并决定哪些键可以一键接管（同时检查 `src/server/adopt.ts` 的 `ADOPTABLE_KEYS` 覆盖关系）。
 4. 对应视图/组件：写入 `studio.config` 或页面 frontmatter，并调用 `markDirty()`。
-5. **新增「功能扩展」项**：在 `src/shared/features.ts` 的 `FEATURE_GROUPS` 登记（分组/文案/载体 + `key`/`icon`/`summary`，左栏导航与详情头靠它们渲染）→ 在 `isFeatureEnabled` 补启用判据（FeaturesView 状态点与保存前预检自动生效）→ `src/shared/types.ts` 的 `StudioFeatures` 加字段 → `src/server/studioConfig.ts` 的 `isValidFeatures` 加结构校验 → `src/client/src/views/FeaturesView.vue` 补一个 `v-show` 详情面板（未启用时只给「启用后可配置」说明）；若由生成态主题承载，还要改 `src/server/theme.ts` 的 `buildThemeDataContent` / `planThemeFiles`。最后在 `scripts/features.test.ts` 补一条判据断言。
+5. **新增「功能扩展」项**（判据/键名单/主控件都走注册表，避免「加功能漏改一处就静默不生效」）：
+   1. `src/shared/features.ts`：`FEATURE_GROUPS` 登记（分组/文案/载体 + `key`/`icon`/`summary`/**`master`**）——`master` 决定详情头主控件（`switch` 单开关 / `count` 只显示计数 / `none`），**不要再往 FeaturesView 里写 id 硬编码分支**；
+   2. `FEATURE_CONFIG_KEYS` 登记该功能的配置键（`isValidFeatures` 的顶层与逐功能白名单都从这里派生，`Record<FeatureId, …>` 漏登记直接编译失败；嵌套数组条目加到 `FEATURE_ITEM_KEYS`）；
+   3. `resolveFeatureState` 补判据（`on` = 开关打开 / `effective` = 真的有可渲染内容），左栏状态点、详情头开关、保存前预检、主题生成判据全用它；
+   4. `src/shared/types.ts` 的 `StudioFeatures` 加字段；
+   5. 面板：在 `src/client/src/components/features/` 新建 `XxxPanel.vue`（未启用时只给「启用后可配置」说明；启用判据用 `composables/featureState.ts` 的 `useFeatureOn` / `useCarrierAvailable`，**不要**自己读 `enabled`），并在 `FeaturesView.vue` 的 `PANEL_COMPONENTS: Record<FeatureId, Component>` 里加一行——漏登记会**编译失败**，`scripts/features.test.ts` 另查面板文件存在与判据来源；
+   6. 载体侧补实现：生成态主题 → `src/server/theme.ts` 加一条 `THEME_WIDGETS`（组件源码 + 布局插槽 + 模板行）和一条 `THEME_DATA_BUILDERS`（`theme-data.mjs` 的数据段），并把 id 加进 `THEME_CARRIED_FEATURES`；托管运行时 → `src/server/managed.ts` 的钩子 + `shared/features.ts` 的 `RUNTIME_SWITCH_PATHS` 加开关路径（运行时统一由 `__featureOn` 判断），并 bump `FEATURES_RUNTIME_MARKER`。
 6. 执行 `npm run build`，再用 `node bin/vp-studio.mjs --cwd ..\demo-docs --no-open` 做冒烟验证。

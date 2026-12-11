@@ -12,9 +12,10 @@ import {
 import FrontmatterPanel from '../components/FrontmatterPanel.vue'
 import PublishModal from '../components/PublishModal.vue'
 import ConfigSaveBar from '../components/ConfigSaveBar.vue'
-import { api, ApiError } from '../api'
-import { onSyncEvent, useStudio, cleanConfig, markDirty, onSaved, refreshFiles, closePostEditor } from '../store'
-import type { SidebarItem, PublishPreviewResponse } from '../../../shared/types'
+import { api } from '../api'
+import { onSyncEvent, useStudio, refreshFiles, closePostEditor } from '../store'
+import { applyPublishPreview, hasPublishChanges, previewPublish } from '../composables/publishFlow'
+import type { PublishPreviewResponse } from '../../../shared/types'
 
 const MarkdownEditor = defineAsyncComponent(() => import('../components/MarkdownEditor.vue'))
 
@@ -132,31 +133,15 @@ watch(
   }
 )
 
-/** 读取客户端当前侧边栏中某前缀的条目（不改动 store，可能含未保存修改） */
-function clientSidebarFor(prefix: string): SidebarItem[] {
-  const sb = studio.config.themeConfig?.sidebar
-  const rec = (
-    Array.isArray(sb) ? { '/': sb } : sb && typeof sb === 'object' ? sb : {}
-  ) as Record<string, SidebarItem[]>
-  return rec[prefix] ?? []
-}
-
-/** 发布检测 + 弹窗。保存成功后自动调用，不适用的场景静默跳过 */
+/** 发布预览 + 弹窗。保存成功后自动调用，不适用的场景静默跳过 */
 async function tryPublish(): Promise<void> {
   if (!current.value) return
-  const relPath = current.value.relPath
   try {
-    const check = await api.publishCheck({ relPath, columns: studio.config.columns })
-    if (!check.applicable) return
-    if (!check.needsPublish && check.sidebar.addedCount === 0) return
-    const preview = await api.publishPreview({
-      relPath,
-      sidebarExisting: clientSidebarFor(check.sidebar.prefix),
-      columns: studio.config.columns
-    })
+    const preview = await previewPublish(current.value.relPath)
+    if (!hasPublishChanges(preview)) return
     publishState.value = { show: true, preview, publishing: false }
   } catch {
-    // 静默：发布检测失败不打断正常保存流程
+    // 静默：发布预览失败不打断正常保存流程
   }
 }
 
@@ -165,57 +150,10 @@ async function confirmPublish(): Promise<void> {
   if (!pv || !current.value) return
   publishState.value.publishing = true
   try {
-    // 1. 栏目页文章列表（目标页 + 父栏目聚合页；服务端自动备份 + 多文件乐观锁）
-    const indexBaseHashes = Object.fromEntries(
-      (pv.indexWrites ?? []).map((w) => [w.relPath, w.hash])
-    )
-    const res = await api.publishApply({
-      relPath: current.value.relPath,
-      indexBaseHash: pv.indexHash,
-      indexBaseHashes,
-      columns: studio.config.columns
-    })
-    // 2. 侧边栏收录（走配置保存流；已注入时直接应用，否则进页面底部「保存」按钮）
-    let sidebarNote = ''
-    if (pv.sidebar.addedCount > 0) {
-      const tc = studio.config.themeConfig ?? (studio.config.themeConfig = {})
-      const rec = (
-        Array.isArray(tc.sidebar) ? { '/': tc.sidebar } : (tc.sidebar ?? {})
-      ) as Record<string, SidebarItem[]>
-      rec[pv.sidebar.prefix] = pv.sidebar.mergedItems
-      tc.sidebar = rec
-      if (studio.injected || studio.managed) {
-        try {
-          await api.applyConfig({ config: cleanConfig(studio.config), baseHash: studio.baseHash })
-          const cfg = await api.getConfig()
-          onSaved(cfg.hash)
-        } catch (e) {
-          if (e instanceof ApiError && e.status === 409) {
-            markDirty()
-            sidebarNote = '；侧边栏配置冲突，请在页面底部「保存」按钮处理'
-          } else {
-            throw e
-          }
-        }
-      } else {
-        markDirty()
-        sidebarNote = '；侧边栏变更已加入待保存列表，请点击底部「保存」确认'
-      }
-    }
-    publishState.value.preview = null
-    publishState.value.show = false
-    const dirLabel = studio.config.columns?.[pv.dir]?.label ?? pv.dir
-    const indexNote =
-      res.indexWrites.length === 0
-        ? pv.autoList
-          ? ''
-          : '（已关闭自动列表，未修改栏目页）'
-        : res.created
-          ? '（已创建栏目页）'
-          : `（已更新 ${res.indexWrites.length} 个栏目页）`
-    message.success(`已发布到「${dirLabel}」栏目${indexNote}${sidebarNote}`, {
-      duration: 6000
-    })
+    const result = await applyPublishPreview(current.value.relPath, pv)
+    publishState.value = { show: false, preview: null, publishing: false }
+    message.success(result.message, { duration: 6000 })
+    if (result.warning) message.warning(result.warning, { duration: 8000 })
     await refreshFiles()
   } catch (e) {
     message.error((e as Error).message)

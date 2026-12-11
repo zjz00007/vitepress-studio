@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ProjectInfo, StudioAttachMode } from '../shared/types.js'
 import { configDirUsable, findWrapper, wrapperAbsPath, wrapperExtFor } from './managed.js'
+import { hasStudioConfigEntry } from './inject.js'
 import { detectShadowedConfigKeys } from './adopt.js'
 import { STUDIO_MANAGED_KEYS } from './studioConfig.js'
 import { canComposeTheme, detectThemeState, readThemeManifest } from './theme.js'
@@ -83,7 +84,15 @@ export interface DetectResult {
   srcDirAbs: string
 }
 
-export function detectProject(root: string): DetectResult {
+export interface DetectOptions {
+  /**
+   * 跳过 pageCount 全站遍历。迁移预览会随勾选频繁调用 detectProject，
+   * 而预览根本不消费页面数；`/api/project` 用 detectProject 自带的轻量目录计数即可。
+   */
+  skipPageCount?: boolean
+}
+
+export function detectProject(root: string, opts: DetectOptions = {}): DetectResult {
   const pkg = readPackageJson(root)
   const pkgDeps = {
     ...((pkg?.dependencies as Record<string, string>) ?? {}),
@@ -157,7 +166,7 @@ export function detectProject(root: string): DetectResult {
     themeComposeAvailable:
       themeState === 'custom' && vitepressDir ? canComposeTheme(vitepressDir) : false,
     studioThemeFiles: vitepressDir ? (readThemeManifest(vitepressDir)?.files ?? []) : [],
-    pageCount: countPages(path.join(root, srcDirRel)),
+    pageCount: opts.skipPageCount ? 0 : countPages(path.join(root, srcDirRel)),
     isVitePressProject: Boolean(vitepressDir),
     shadowedKeys: []
   }
@@ -247,11 +256,13 @@ export function detectShadowedKeys(configAbsPath: string, opts?: { requireMarker
   }
 }
 
-/** 判断 config.mts 是否已包含 studio 合并入口 */
+/**
+ * 判断 config.mts 是否已包含 studio 合并入口。
+ * 走 inject.ts 的精确识别（import + 展开），避免注释里提到文件名就误判为已接入。
+ */
 export function checkInjected(configAbsPath: string): boolean {
   try {
-    const content = fs.readFileSync(configAbsPath, 'utf-8')
-    return content.includes('studio.config.json')
+    return hasStudioConfigEntry(fs.readFileSync(configAbsPath, 'utf-8'))
   } catch {
     return false
   }

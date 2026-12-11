@@ -32,7 +32,9 @@ export class SyncWatcher {
         /[\\/]node_modules[\\/]/,
         /[\\/]\.git[\\/]/,
         /[\\/]\.vitepress[\\/](?:cache|dist)[\\/]/,
-        /[\\/]\.studio[\\/]/
+        /[\\/]\.studio[\\/]/,
+        // 迁移预览的求值快照临时文件（config 同目录，创建/删除不应触发文章列表与栏目缓存刷新）
+        /[\\/]\.studio-snap-[^\\/]*\.mjs$/
       ],
       awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 100 }
     })

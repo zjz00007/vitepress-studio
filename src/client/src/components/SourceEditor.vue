@@ -2,16 +2,19 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { EditorView, basicSetup } from 'codemirror'
 import { markdown } from '@codemirror/lang-markdown'
+import { css } from '@codemirror/lang-css'
 import { createDiscreteApi } from 'naive-ui'
 import { api } from '../api'
 
 /**
- * 轻量 CodeMirror 源码编辑器：仅用于 MarkdownEditor 的 simple 模式
- * （index.md 等内容全在 frontmatter 的文件，YAML 不适合交给 Vditor 渲染）。
+ * 轻量 CodeMirror 源码编辑器：
+ * - markdown：MarkdownEditor 的 simple 模式（index.md 等内容全在 frontmatter 的文件）
+ * - css：主题管理的「自定义 CSS」编辑器
  */
 const props = defineProps<{
   value: string
   readOnly?: boolean
+  language?: 'markdown' | 'css'
 }>()
 
 const emit = defineEmits<{
@@ -31,7 +34,7 @@ onMounted(() => {
     doc: props.value,
     extensions: [
       basicSetup,
-      markdown(),
+      props.language === 'css' ? css() : markdown(),
       EditorView.lineWrapping,
       EditorView.editable.of(!props.readOnly),
       EditorView.updateListener.of((update) => {
@@ -39,7 +42,7 @@ onMounted(() => {
           emit('update:value', update.state.doc.toString())
         }
       }),
-      imagePasteHandler()
+      ...(props.language === 'css' ? [] : [imagePasteHandler()])
     ]
   })
 })

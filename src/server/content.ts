@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import matter from 'gray-matter'
 import { FileManager, sha1, stripBom } from './files.js'
+import { scanColumnStats, type ColumnStat } from './columns.js'
 import type { PostCreateRequest, PostSummary } from '../shared/types.js'
 
 export interface MarkdownReadResult {
@@ -31,6 +32,9 @@ export class ContentManager {
   private postCache: Map<string, PostSummary> | null = null
   private dirtyPostPaths = new Set<string>()
   private postCacheBuiltAt = 0
+  /** 栏目结构缓存（只含目录树事实；中文名映射由调用方按配置叠加） */
+  private columnStatsCache: ColumnStat[] | null = null
+  private columnStatsBuiltAt = 0
   private static readonly CACHE_TTL_MS = 5 * 60 * 1000
 
   read(relPath: string): MarkdownReadResult {
@@ -70,6 +74,12 @@ export class ContentManager {
    * 标题取 Frontmatter title -> 一级标题 -> 文件名。
    */
   listPosts(): PostSummary[] {
+    this.ensurePostCache()
+    return [...this.postCache!.values()].sort((a, b) => b.mtime.localeCompare(a.mtime))
+  }
+
+  /** 文章索引按需刷新：全量（冷启动 / TTL / 目录变动）或只重读脏文件 */
+  private ensurePostCache(): void {
     const now = Date.now()
     if (!this.postCache || now - this.postCacheBuiltAt > ContentManager.CACHE_TTL_MS) {
       this.rebuildPostCache()
@@ -77,7 +87,39 @@ export class ContentManager {
       for (const rel of this.dirtyPostPaths) this.refreshPostEntry(rel)
       this.dirtyPostPaths.clear()
     }
-    return [...this.postCache!.values()].sort((a, b) => b.mtime.localeCompare(a.mtime))
+  }
+
+  /**
+   * 栏目结构统计（供「栏目管理」）：目录树只做一次轻量遍历，文章数来自共享文章索引，
+   * 不再为每个目录重复读取 / 解析 Markdown。中文名由调用方用 `applyColumnConfig` 叠加。
+   */
+  columnStats(): ColumnStat[] {
+    this.ensurePostCache()
+    const now = Date.now()
+    if (
+      !this.columnStatsCache ||
+      now - this.columnStatsBuiltAt > ContentManager.CACHE_TTL_MS
+    ) {
+      const directCounts = new Map<string, number>()
+      for (const post of this.postCache!.values()) {
+        if (post.draft) continue
+        const cut = post.relPath.lastIndexOf('/')
+        if (cut === -1) continue // 根级文章不属于任何栏目
+        const dir = post.relPath.slice(0, cut)
+        directCounts.set(dir, (directCounts.get(dir) ?? 0) + 1)
+      }
+      this.columnStatsCache = scanColumnStats(
+        this.files.rootDir,
+        (dir) => directCounts.get(dir) ?? 0
+      )
+      this.columnStatsBuiltAt = Date.now()
+    }
+    return this.columnStatsCache
+  }
+
+  /** 文件结构变化后主动失效栏目缓存（未走 markPostPathChanged 的直接写入路径用） */
+  invalidateColumnStats(): void {
+    this.columnStatsCache = null
   }
 
   /**
@@ -85,6 +127,8 @@ export class ContentManager {
    * 下次 listPosts() 仅重读这几个文件，不再全站扫描。
    */
   markPostPathChanged(input: string, event = 'change'): void {
+    // 任何文件变动都可能影响栏目结构（新增/删除/草稿状态），先失效再走文章索引增量
+    this.columnStatsCache = null
     if (event === 'addDir' || event === 'unlinkDir') {
       this.postCache = null // 目录增删/移动较罕见，直接失效，下次全量重建
       return

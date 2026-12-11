@@ -38,10 +38,12 @@ export class BackupManager {
    */
   create(files: string[], protectId?: string, absent: string[] = []): string | null {
     const existing = this.expand(files)
-    if (existing.length === 0) return null
     const absentTargets = absent
       .map((raw) => this.restorablePath(raw))
       .filter((target): target is string => target !== null && !existing.includes(target))
+    // 纯新建（本次才创建、备份时一个文件都不存在）也要留记录，
+    // 否则回滚时 absent 里的文件会残留成孤儿
+    if (existing.length === 0 && absentTargets.length === 0) return null
     fs.mkdirSync(this.backupDir, { recursive: true })
     const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
     const idDir = path.join(this.backupDir, id)
@@ -76,8 +78,14 @@ export class BackupManager {
       const records: BackupRecord[] = []
       for (const id of dirs) {
         try {
-          const meta = JSON.parse(fs.readFileSync(path.join(this.backupDir, id, '_meta.json'), 'utf-8')) as BackupRecord
-          records.push(meta)
+          const meta = JSON.parse(fs.readFileSync(path.join(this.backupDir, id, '_meta.json'), 'utf-8')) as BackupMeta
+          if (typeof meta?.timestamp !== 'string') continue
+          // 只回传列表需要的字段：_meta 里的 entries（含绝对路径）与 absent 属于内部回滚细节
+          records.push({
+            id,
+            timestamp: meta.timestamp,
+            files: Array.isArray(meta.files) ? meta.files : []
+          })
         } catch { /* 跳过损坏记录 */ }
       }
       return records

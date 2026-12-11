@@ -168,6 +168,12 @@ export interface RobotsFeatureConfig {
 export interface StudioFeatures {
   footer?: StudioFooterConfig
   homeBlocks?: HomeBlock[]
+  /**
+   * 首页区块的渲染顺序（`HomeSectionId[]`）。
+   * 缺省或缺少某一项时按 cta → cards → gallery → pricing 补齐；
+   * 关闭 / 无内容的区块渲染时自动跳过，但位置会保留。
+   */
+  homeOrder?: HomeSectionId[]
   /** 价格方案（多档套餐卡片，生成态主题渲染进首页） */
   pricing?: StudioPricingConfig
   ads?: StudioAdsConfig
@@ -252,6 +258,13 @@ export interface HomeGalleryBlock {
 
 export type HomeBlock = HomeCtaBlock | HomeCardsBlock | HomeGalleryBlock
 
+/**
+ * 首页 Studio 区块 id（含价格方案）。
+ * 渲染顺序由 `features.homeOrder` 决定；缺省时按 cta → cards → gallery → pricing。
+ * 富页脚（layout-bottom）与广告位（aside）不在这个插槽，不参与排序。
+ */
+export type HomeSectionId = 'cta' | 'cards' | 'gallery' | 'pricing'
+
 // ---------- 价格方案（多档套餐卡片，生成态主题渲染进首页） ----------
 
 /** 套餐权益项；included=false 渲染为灰色「未包含」 */
@@ -322,6 +335,12 @@ export interface StudioThemeConfig {
    * 从而启用首页区块 / 价格方案 / 富页脚 / 广告位。默认关闭（custom 态仅配色注入）。
    */
   compose?: boolean
+  /**
+   * 自定义 CSS（等价于 VitePress 官方文档里的 .vitepress/theme/custom.css）：
+   * 覆盖官方主题样式 / 重置内置组件效果。生成态写入 theme/studio/custom.css 并由入口最后引入；
+   * custom 非融合态经托管运行时注入 head（与配色共用 .studio/theme-palette.css）。
+   */
+  customCss?: string
 }
 
 /** studio.config.json 顶层结构（Studio 可视化管理的字段子集） */
@@ -773,7 +792,8 @@ export interface SmokeResult {
 
 export interface DiagnosticItem {
   severity: 'error' | 'warning' | 'info'
-  kind: 'broken-link' | 'missing-title' | 'missing-description' | 'invalid-frontmatter'
+  /** robots / sitemap 由服务端诊断产生，前端只按 severity 渲染 */
+  kind: 'broken-link' | 'missing-title' | 'missing-description' | 'invalid-frontmatter' | 'robots' | 'sitemap'
   file?: string
   message: string
   fixable: boolean
@@ -794,6 +814,8 @@ export type DeployPlatform = 'github-pages' | 'vercel' | 'netlify'
 export interface DeployPreviewResponse {
   platform: DeployPlatform
   files: Array<{ path: string; content: string }>
+  /** 生成内容本身没问题、但部署后可能失效的提醒（如 GitHub Pages 未设置 base） */
+  warnings?: string[]
 }
 
 export interface DeployApplyResponse {
@@ -872,7 +894,9 @@ export interface PublishCheckResponse {
 
 export interface PublishPreviewRequest {
   relPath: string
-  /** 客户端当前侧边栏中该前缀的条目（可能含未保存修改），缺省用磁盘配置 */
+  /** 客户端当前完整侧边栏（可能含未保存修改）；服务端自行解析归属前缀，缺省用磁盘配置 */
+  sidebar?: SidebarValue
+  /** 兼容旧客户端：只传某个前缀下的条目 */
   sidebarExisting?: SidebarItem[]
   /** 客户端当前栏目设置（可能含未保存的 autoList 开关），缺省用磁盘配置 */
   columns?: StudioConfig['columns']

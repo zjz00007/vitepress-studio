@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import fastifyStatic from '@fastify/static'
 import type {
   ConfigApplyRequest,
@@ -55,7 +55,7 @@ import {
   STUDIO_CONFIG_KEYS
 } from './studioConfig.js'
 import { previewConfigDiff } from './studioConfig.js'
-import { buildInjectedContent, manualGuide, stripInjectedContent } from './inject.js'
+import { buildInjectedContent, hasStudioConfigEntry, manualGuide, stripInjectedContent } from './inject.js'
 import {
   buildWrapperContent,
   configDirUsable,
@@ -66,7 +66,9 @@ import {
   wrapperExtFor,
   wrapperNeedsRefresh
 } from './managed.js'
-import { buildMigratePreview, planAttach } from './migrate.js'
+import { buildMigratePreview } from './migrate.js'
+import { invalidateConfigSnapshot } from './configSnapshot.js'
+import { planAttach } from './attachPlan.js'
 import { SetupRunner } from './setup.js'
 import { seedStudioConfigAfterSetup } from './setupTakeover.js'
 import { scanPages, extractTitle } from './pages.js'
@@ -84,7 +86,7 @@ import {
 } from './column.js'
 import { ContentManager, saveUploadedImage, type MarkdownWriteRequest } from './content.js'
 import { deleteImage, listImages, lookupImage } from './images.js'
-import { scanColumns, buildColumnIndexContent } from './columns.js'
+import { applyColumnConfig, buildColumnIndexContent } from './columns.js'
 import { COLUMN_SLUG_RE, MAX_COLUMN_DEPTH, columnDepth, joinColumnDir, normalizeColumnDir } from '../shared/columnPath.js'
 import { buildColumnSidebar, countNewLinks, createDateResolver, generateSidebar, mergesIntoByDir, mergeAddOnly, normalizeSidebar, resolveSidebarPrefix } from './autosidebar.js'
 import { findBrokenLinks } from './links.js'
@@ -215,13 +217,11 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 
   // ---- 项目信息 ----
   app.get('/api/project', async () => {
-    // 实时重扫：injected / managed / shadowedKeys 可能因外部编辑而变化
+    // 实时重扫：injected / managed / shadowedKeys 可能因外部编辑而变化。
+    // pageCount 用 detectProject 的轻量目录计数（readdir），不再 scanPages 全量读文件解析标题——
+    // 后者会为了一次计数把每篇 Markdown 的 frontmatter 都读一遍。
     const fresh = detectProject(opts.root)
     const info = fresh.info
-    info.pageCount = scanPages(fresh.srcDirAbs).reduce(
-      (n, node) => n + countFiles(node),
-      0
-    )
     return { info, studioConfigExists: fs.existsSync(studioConfigPath(info.vitepressDir)), setupRequired: !info.isVitePressProject }
   })
 
@@ -488,7 +488,8 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 
   // ---- 迁移向导：把已有站点的核心数据吸收进 Studio（求值快照 + 混合接管） ----
   app.post('/api/migrate/preview', async (req, reply) => {
-    ctx.detect = detectProject(opts.root)
+    // 预览不消费 pageCount：跳过全站遍历，避免每次勾选都同步扫一遍 srcDir
+    ctx.detect = detectProject(opts.root, { skipPageCount: true })
     const configAbs = ctx.detect.configAbsPath
     if (!configAbs) return reply.code(400).send({ error: '未找到原生配置文件' })
     const body = (req.body ?? {}) as MigratePreviewRequest
@@ -547,7 +548,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       source: expected,
       canManage: canManageNow,
       alreadyManaged: existingWrapper !== null,
-      alreadyInjected: before.includes('studio.config.json'),
+      alreadyInjected: hasStudioConfigEntry(before),
       enableManaged: Boolean(body.enableManaged)
     })
     // 混合接管的生效前提：没有合并入口时 studio.config.json 不会被读到，接管的键会凭空失效。
@@ -572,12 +573,22 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const backupId = ctx.backup.create(filesToBackup, undefined, absent)
     if (!backupId) return reply.code(500).send({ error: '创建备份失败，已中止写入' })
 
-    fs.writeFileSync(configAbs, plan.content, 'utf-8')
-    const newHash = writeStudioConfig(vpDir, body.proposed)
+    let newHash: string
+    try {
+      fs.writeFileSync(configAbs, plan.content, 'utf-8')
+      newHash = writeStudioConfig(vpDir, body.proposed)
+      // 配置源码已变：丢弃求值快照缓存，避免下一次预览拿到旧值（hash 校验本就会挡住，这里显式清理）
+      invalidateConfigSnapshot()
 
-    // 混合接管的生效前提：托管包装（未接入时一并启用；已托管则确保包装含 features 运行时）
-    if (plan.mode === 'managed' && (!existingWrapper || wrapperNeedsRefresh(vpDir))) {
-      enableManaged(vpDir, userConfigFileName())
+      // 混合接管的生效前提：托管包装（未接入时一并启用；已托管则确保包装含 features 运行时）
+      if (plan.mode === 'managed' && (!existingWrapper || wrapperNeedsRefresh(vpDir))) {
+        enableManaged(vpDir, userConfigFileName())
+      }
+    } catch (e) {
+      // 写盘中途失败（磁盘满 / 包装生成失败等）：恢复备份，绝不能留下半接管状态
+      ctx.backup.restore(backupId)
+      invalidateConfigSnapshot()
+      return reply.code(500).send({ error: `写入失败，已回滚: ${(e as Error).message}` })
     }
 
     ctx.detect = detectProject(opts.root)
@@ -793,7 +804,8 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   // ---- 栏目管理（目录英文名 ↔ 中文显示名绑定） ----
   app.get('/api/columns', async () => {
     const disk = readStudioConfig(ctx.detect.info.vitepressDir)
-    return { columns: scanColumns(ctx.detect.srcDirAbs, disk.config) }
+    // 目录结构与文章计数走共享索引（文件变动自动失效）；中文名映射每次按当前配置叠加
+    return { columns: applyColumnConfig(ctx.content.columnStats(), disk.config) }
   })
 
   app.post('/api/columns/create', async (req, reply) => {
@@ -827,8 +839,16 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       const indexRel = columnIndexRelPath(dir)
       if (ctx.files.exists(dir)) return reply.code(400).send({ error: `目录已存在: ${dir}` })
       if (ctx.files.exists(indexRel)) return reply.code(400).send({ error: `栏目页已存在: ${indexRel}` })
+      const absDir = ctx.files.resolveWritable(dir)
       ctx.files.create(dir, 'dir')
-      fs.writeFileSync(ctx.files.resolveWritable(indexRel), buildColumnIndexContent(label), 'utf-8')
+      try {
+        fs.writeFileSync(ctx.files.resolveWritable(indexRel), buildColumnIndexContent(label), 'utf-8')
+      } catch (e) {
+        // 目录是本次新建的：写栏目页失败时回滚，避免留下结构不完整的空栏目
+        fs.rmSync(absDir, { recursive: true, force: true })
+        throw e
+      }
+      ctx.content.invalidateColumnStats()
       return { dir, indexRel }
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message })
@@ -838,7 +858,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   app.post('/api/columns/delete', async (req, reply) => {
     const body = (req.body ?? {}) as ColumnDeleteRequest
     try {
-      const dir = (body.dir ?? '').trim().replace(/^\/+|\/+$/g, '')
+      const dir = normalizeColumnDir(body.dir)
       if (!dir) return reply.code(400).send({ error: '缺少栏目目录' })
       // 仅允许删除空栏目（目录内除栏目页外没有其他文件），防误删有内容的栏目
       const abs = ctx.files.resolveWritable(dir)
@@ -851,6 +871,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       }
       ctx.backup.create([abs])
       ctx.files.delete(dir)
+      ctx.content.invalidateColumnStats()
       return { ok: true }
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message })
@@ -932,7 +953,27 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   })
 
   // ---- 图片管理（画廊） ----
-  app.get('/api/images', async () => ({ images: listImages(ctx.detect.srcDirAbs) }))
+  app.get('/api/images', async () => ({ images: await listImages(ctx.detect.srcDirAbs) }))
+
+  /**
+   * 图片响应统一出口：画廊/编辑器会反复请求同一张图（lazy 加载、切页面回来）。
+   * 带上私有缓存 + ETag，刷新时命中 304，避免整页图片重新下载。
+   */
+  function sendImage(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    hit: NonNullable<ReturnType<typeof lookupImage>>
+  ) {
+    const etag = `"${hit.stat.mtimeMs.toString(16)}-${hit.stat.size.toString(16)}"`
+    reply.header('Cache-Control', 'private, max-age=86400')
+    reply.header('ETag', etag)
+    reply.header('Last-Modified', hit.stat.mtime.toUTCString())
+    if (req.headers['if-none-match'] === etag) return reply.code(304).send()
+    if (hit.mime === 'image/svg+xml') {
+      reply.header('Content-Security-Policy', "script-src 'none'; object-src 'none'")
+    }
+    return reply.type(hit.mime).send(fs.createReadStream(hit.abs))
+  }
 
   // 图片原始内容（仅供本工具画廊缩略图使用），路径强制限制在 public/ 内
   app.get('/api/images/raw', async (req, reply) => {
@@ -940,8 +981,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     if (!p) return reply.code(400).send({ error: '缺少 path 参数' })
     const hit = lookupImage(ctx.detect.srcDirAbs, p)
     if (!hit) return reply.code(404).send({ error: '图片不存在' })
-    if (hit.mime === 'image/svg+xml') reply.header('Content-Security-Policy', "script-src 'none'; object-src 'none'")
-    return reply.type(hit.mime).send(fs.createReadStream(hit.abs))
+    return sendImage(req, reply, hit)
   })
 
   // 图片直链（对齐 VitePress：public/ 挂在站点根）。
@@ -951,8 +991,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const rest = (req.params as { '*': string })['*'] ?? ''
     const hit = lookupImage(ctx.detect.srcDirAbs, `public/images/${rest}`)
     if (!hit) return reply.code(404).send({ error: '图片不存在' })
-    if (hit.mime === 'image/svg+xml') reply.header('Content-Security-Policy', "script-src 'none'; object-src 'none'")
-    return reply.type(hit.mime).send(fs.createReadStream(hit.abs))
+    return sendImage(req, reply, hit)
   })
 
   // 删除图片：删除前先备份，可在「备份管理」回滚
@@ -1111,6 +1150,8 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
         fs.mkdirSync(path.dirname(abs), { recursive: true })
         fs.writeFileSync(abs, w.after, 'utf-8')
       }
+      // 可能新建了栏目页（hasIndex 变化），栏目结构缓存必须失效
+      ctx.content.invalidateColumnStats()
     } catch (e) {
       if (backupId) ctx.backup.restore(backupId)
       else for (const abs of created) fs.rmSync(abs, { force: true })
@@ -1246,7 +1287,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const indexAfter = target?.after ?? indexBefore ?? ''
     const { articles } = scanColumnIndexData(ctx.detect.srcDirAbs, dir, columns)
 
-    const sidebarConfig = normalizeSidebar(diskCfg.themeConfig?.sidebar)
+    const sidebarConfig = normalizeSidebar(body.sidebar ?? diskCfg.themeConfig?.sidebar)
     const prefix = resolveSidebarPrefix(sidebarConfig, dir)
     const existing = Array.isArray(body.sidebarExisting)
       ? body.sidebarExisting
@@ -1482,14 +1523,16 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     if (!fs.existsSync(dist)) return reply.code(400).send({ error: '尚未构建，请先执行构建' })
     const zipPath = path.join(ctx.detect.info.root, `${path.basename(ctx.detect.info.root)}-dist.zip`)
     try {
-      const result = zipDirectory(dist, zipPath)
+      const result = await zipDirectory(dist, zipPath)
       return reply
         .header('content-type', 'application/zip')
+        .header('content-length', String(result.zipBytes))
         .header('content-disposition', attachmentDisposition(path.basename(zipPath)))
         .header('x-zip-path', encodeURIComponent(zipPath))
         .header('x-zip-files', String(result.files))
         .header('x-zip-bytes', String(result.zipBytes))
-        .send(fs.readFileSync(zipPath))
+        // 流式回传：不再把整包读进内存（站点大时峰值内存翻倍）
+        .send(fs.createReadStream(zipPath))
     } catch (e) {
       return reply.code(500).send({ error: `打包失败: ${(e as Error).message}` })
     }
@@ -1504,7 +1547,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   app.post('/api/diagnostics/fix', async (req, reply) => {
     const { items } = (req.body ?? {}) as { items?: DiagnosticItem[] }
     if (!Array.isArray(items)) return reply.code(400).send({ error: '缺少诊断项列表' })
-    return fixDiagnostics(ctx.detect.srcDirAbs, items, (abs) => ctx.backup.create([abs]))
+    return fixDiagnostics(ctx.detect.srcDirAbs, items, (absList) => ctx.backup.create(absList))
   })
 
   // ---- 配置导出 / 导入 ----
@@ -1562,11 +1605,6 @@ export async function startServer(opts: ServerOptions): Promise<{ app: FastifyIn
   await app.listen({ port: opts.port, host: opts.host })
   const url = `http://127.0.0.1:${opts.port}`
   return { app, url }
-}
-
-function countFiles(node: { type: string; children?: Array<{ type: string; children?: unknown[] }> }): number {
-  if (node.type === 'file') return 1
-  return (node.children ?? []).reduce((n: number, c) => n + countFiles(c as never), 0)
 }
 
 /** 基本结构校验：顶层仅允许已知字段 */

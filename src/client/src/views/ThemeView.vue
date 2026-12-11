@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
  * 主题管理：内置预设皮肤（官方默认主题之上的外观定制层）。
- * 2 个 Tab：
+ * 3 个 Tab：
  * - 主题外观：预设 + 品牌配色 + 实时预览（颜色集中在一处设置）
+ * - 自定义 CSS：等价于 VitePress 的 theme/custom.css，覆盖官方样式
  * - 首页配置：VitePress 官方首页（hero / features，写 index.md，自带保存）
  *
  * 非 VitePress 原生的布局内容（首页区块 / 价格方案 / 富页脚 / 自定义广告位）与构建增强
@@ -14,10 +15,13 @@
  * - themeState=free/studio → 全部可用（Studio 生成主题文件，退出托管不删）。
  * 除「首页配置」（index.md）外，改动写 studio.config.theme，走 ConfigSaveBar 的 diff 保存流。
  */
-import { computed, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { NButton, NColorPicker, NTag, createDiscreteApi } from 'naive-ui'
 import HomeConfigView from './HomeConfigView.vue'
 import ConfigSaveBar from '../components/ConfigSaveBar.vue'
+
+// 编辑器依赖 CodeMirror（体积较大）：只在打开「自定义 CSS」Tab 时按需加载
+const SourceEditor = defineAsyncComponent(() => import('../components/SourceEditor.vue'))
 import { ensureTheme, markDirty, refreshProject, useStudio } from '../store'
 import { api } from '../api'
 import { OFFICIAL_BRAND, THEME_PRESETS, resolvedBrand } from '../../../shared/themePresets'
@@ -27,7 +31,7 @@ import type { ThemePresetId } from '../../../shared/types'
 const { message, dialog } = createDiscreteApi(['message', 'dialog'])
 const studio = useStudio()
 
-type Tab = 'appearance' | 'home'
+type Tab = 'appearance' | 'css' | 'home'
 const activeTab = ref<Tab>('appearance')
 const previewModes = ['light', 'dark'] as const
 
@@ -43,6 +47,15 @@ const canAdvanced = computed(() => !isCustom.value || (composeEnabled.value && c
 const managedOk = computed(() => studio.attachMode === 'managed')
 /** custom 态配色依赖托管 head 注入；free/studio/融合态走生成文件，任何模式都可用 */
 const canPalette = computed(() => canAdvanced.value || managedOk.value)
+/** 自定义 CSS 与配色同一套载体（生成入口 / 融合入口 / custom 态托管注入） */
+const canCustomCss = computed(() => canAdvanced.value || managedOk.value)
+const customCss = computed(() => theme.value.customCss ?? '')
+function setCustomCss(v: string): void {
+  const t = ensureTheme()
+  if (v) t.customCss = v
+  else delete t.customCss
+  markDirty()
+}
 
 const STATE_META: Record<string, { label: string; type: 'success' | 'warning' | 'info'; desc: string }> = {
   free: { label: '可生成主题文件', type: 'success', desc: 'Studio 将按需生成主题文件（退出托管不删除）' },
@@ -162,6 +175,7 @@ function cleanup(): void {
     <div class="page-tabs">
       <button type="button" class="tab" :class="{ active: activeTab === 'appearance' }" @click="activeTab = 'appearance'">主题外观</button>
       <button type="button" class="tab" :class="{ active: activeTab === 'home' }" @click="activeTab = 'home'">首页配置</button>
+      <button type="button" class="tab" :class="{ active: activeTab === 'css' }" @click="activeTab = 'css'">自定义 CSS</button>
     </div>
 
     <!-- ============ 主题外观：预设 + 配色 + 实时预览 ============ -->
@@ -213,7 +227,6 @@ function cleanup(): void {
       <div class="card">
         <div class="card-title">
           配色方案
-          <span class="card-sub">点选方案即可套用配色，底部确认后生效</span>
         </div>
         <div class="preset-grid">
           <button
@@ -247,7 +260,6 @@ function cleanup(): void {
         <div class="card">
           <div class="card-title">
             自定义品牌色
-            <span class="card-sub">自动派生 VitePress 全套 brand 色阶</span>
           </div>
           <div v-if="!canPalette" class="notice">
             项目已有自定义主题，配色需托管模式或融合模式才能生效。
@@ -280,14 +292,13 @@ function cleanup(): void {
           </div>
           <div class="row">
             <NButton size="small" :disabled="!canPalette" @click="followPreset">跟随预设</NButton>
-            <span class="hint">清除手动色，回到所选预设；官方默认 + 跟随预设 = 不改色</span>
+            <span class="hint">官方默认 + 跟随预设 = 不改色</span>
           </div>
         </div>
 
         <div class="card">
           <div class="card-title">
             实时预览
-            <span class="card-sub">按当前生效配色模拟站点效果</span>
           </div>
           <div class="preview-panes">
             <div v-for="mode in previewModes" :key="mode" class="preview-pane" :class="{ 'is-dark': mode === 'dark' }" :style="previewStyle(mode)">
@@ -307,7 +318,34 @@ function cleanup(): void {
               </div>
             </div>
           </div>
-          <div class="hint">预览为示意，保存并构建后站点才会更新。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 自定义 CSS：等价于 VitePress theme/custom.css ============ -->
+    <div v-show="activeTab === 'css'">
+      <div class="card">
+        <div class="card-title">
+          自定义 CSS
+          <span class="card-sub">等价于官方文档里的 <code>.vitepress/theme/custom.css</code></span>
+        </div>
+        <div class="hint css-intro">
+          <p>用来重置或微调官方默认主题：改 CSS 变量、隐藏不需要的元素、调整排版等。写入 <code>studio.config.json</code> 的 <code>theme.customCss</code>，会走底部的变更预览后落盘。</p>
+          <p>
+            <span v-if="canAdvanced">生成态 / 融合模式下写入 <code>.vitepress/theme/studio/custom.css</code>，由主题入口最后 import，托管与注入模式都生效。</span>
+            <span v-else-if="managedOk">当前是自定义主题且未启用融合模式：CSS 经托管运行时注入 <code>&lt;head&gt;</code>，退出托管后不再生效。</span>
+            <span v-else>当前是自定义主题且未启用融合模式：未接入托管时 CSS 无法自动生效，请启用融合模式或托管模式，或手动在你的主题入口里引入。</span>
+          </p>
+        </div>
+        <div v-if="!canCustomCss" class="notice">
+          自定义 CSS 当前不可用：项目已有自定义主题（.vitepress/theme/），需要启用托管模式或融合模式才能注入。
+        </div>
+        <div class="css-editor-host">
+          <SourceEditor v-if="activeTab === 'css'" :value="customCss" language="css" @update:value="setCustomCss" />
+        </div>
+        <div class="hint mt8">
+          常用对象：变量 <code>--vp-c-brand-1</code> / <code>--vp-c-bg</code> / <code>--vp-c-text-1</code>；
+          组件 <code>.vp-doc</code> / <code>.VPNav</code> / <code>.VPSidebar</code> / <code>.VPDocAside</code> / <code>.VPFooter</code>。
         </div>
       </div>
     </div>
@@ -352,6 +390,22 @@ function cleanup(): void {
 .compose-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text1); margin-bottom: 4px; }
 .compose-warn { color: var(--warning); margin-top: 8px; }
 .compose-panel .hint { margin: 0; }
+
+/* 自定义 CSS 编辑器 */
+.css-intro { margin-bottom: 12px; line-height: 1.7; }
+.css-intro p { margin: 0 0 6px; }
+.css-intro p:last-child { margin-bottom: 0; }
+.css-editor-host {
+  display: flex;
+  height: 460px;
+  min-height: 220px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+  resize: vertical;
+}
+.css-editor-host > :deep(.se-host) { flex: 1; min-width: 0; }
 
 /* 预设卡片：整卡可点，模拟小站点外观 */
 .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }

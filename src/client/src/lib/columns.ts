@@ -45,6 +45,28 @@ export function columnOptions(pages: PageNode[], labels?: StudioConfig['columns'
   return opts
 }
 
+/**
+ * 栏目显示名解析器：命中「最长前缀」的中文映射优先，否则按 fallback 回退。
+ * - `full`：完整目录路径（内容管理表格没有单独的目录列，需要看全路径）
+ * - `leaf`：目录最后一段（栏目管理表格已展示 /dir/，组头也承担了层级信息）
+ *
+ * 统一入口避免各处 `label ?? dir.split('/')[0]` / `label ?? dir.split('/').pop()`
+ * 各写一套、所谓「回退目录名」指的是哪一段却各不相同。
+ */
+export function createColumnLabelResolver(
+  labels?: StudioConfig['columns'],
+  fallback: 'full' | 'leaf' = 'full'
+): (dir: string) => string {
+  const routes = Object.keys(labels ?? {}).sort((a, b) => b.length - a.length)
+  return (dir: string): string => {
+    const clean = dir.replace(/^\/+|\/+$/g, '')
+    if (!clean) return '（根目录）'
+    const hit = routes.find((r) => clean === r || clean.startsWith(r + '/'))
+    if (hit) return labels?.[hit]?.label ?? hit
+    return fallback === 'leaf' ? clean.split('/').pop() ?? clean : clean
+  }
+}
+
 /** 栏目层级行：栏目管理、链接选择器等处共用同一套「谁是谁的子栏目」规则 */
 export type ColumnRow =
   | { kind: 'group'; key: string; title: string; count: number }

@@ -29,7 +29,8 @@ import {
   studioConfigPath,
   writeStudioConfig
 } from './studioConfig.js'
-import { planAttach, snapshotUserConfig } from './migrate.js'
+import { invalidateConfigSnapshot, snapshotUserConfig } from './configSnapshot.js'
+import { planAttach } from './attachPlan.js'
 import {
   configDirUsable,
   enableManaged,
@@ -73,15 +74,16 @@ export async function seedStudioConfigAfterSetup(
   }
 
   const snap = await snapshotUserConfig(root, configAbs)
-  if (!snap.ok || !snap.config) {
-    return emptyResult(mode, snap.reason ?? '配置求值失败，跳过自动播种')
+  if (!snap.ok) {
+    return emptyResult(mode, snap.reason)
   }
+  const snapshot = snap.config
 
   // 只接管「Studio 管理且在源码里有声明」的键：展开 / 计算得来的值没有声明就剥不掉，
   // 强行写进 studio.config.json 会造成同一份配置两处生效。
   const sourceInfo = inspectTopLevelKeys(before, ADOPTABLE_KEYS)
   const wanted = ADOPTABLE_KEYS.filter(
-    (k) => k in snap.config! && sourceInfo.has(k) && isJsonSafe(snap.config![k])
+    (k) => k in snapshot && sourceInfo.has(k) && isJsonSafe(snapshot[k])
   )
   if (wanted.length === 0) return emptyResult(mode, '脚手架配置没有可自动接管的字段')
 
@@ -98,7 +100,7 @@ export async function seedStudioConfigAfterSetup(
   // proposed 以站点当前生效值写入，是零变化搬运（与遮蔽接管 / 迁移向导同语义）
   const proposed: StudioConfig = { ...readStudioConfig(vpDir).config }
   const record = proposed as unknown as Record<string, unknown>
-  for (const k of stripped.removed) record[k] = snap.config[k]
+  for (const k of stripped.removed) record[k] = snapshot[k]
 
   // 默认页脚：官方模板的 themeConfig 不含 footer，新装项目预览会没有页脚。
   // 种一个 VitePress 原生 themeConfig.footer —— 托管包装 spread 后由默认主题直接渲染，
@@ -130,6 +132,8 @@ export async function seedStudioConfigAfterSetup(
   try {
     fs.writeFileSync(configAbs, plan.content, 'utf-8')
     writeStudioConfig(vpDir, proposed)
+    // 原生配置已剥离：丢弃按旧源码 hash 缓存的求值快照
+    invalidateConfigSnapshot()
     if (plan.mode === 'managed' && !existingWrapper) {
       enableManaged(vpDir, userConfigFileName(configAbs))
     }

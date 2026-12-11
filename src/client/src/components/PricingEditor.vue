@@ -13,6 +13,7 @@ import { api } from '../api'
 import type { StudioPricingPlan } from '../../../shared/types'
 
 const { dialog } = createDiscreteApi(['dialog'])
+const emit = defineEmits<{ (e: 'open-feature', id: 'homeBlocks'): void }>()
 const studio = useStudio()
 const pricing = computed(() => studio.config.features?.pricing)
 const plans = computed<StudioPricingPlan[]>(() => pricing.value?.plans ?? [])
@@ -152,6 +153,11 @@ function onPicked(route: string): void {
 
 <template>
   <div>
+    <div class="layout-tip">
+      <span>价格方案在首页中的位置，可在「首页区块 → 页面版式」里与其他区块一起调整。</span>
+      <NButton size="tiny" @click="emit('open-feature', 'homeBlocks')">调整位置</NButton>
+    </div>
+
     <div class="card">
       <div class="card-title">区块文案 <span class="card-sub">展示在套餐卡片上方</span></div>
       <div class="form-item">
@@ -319,6 +325,19 @@ function onPicked(route: string): void {
 </template>
 
 <style scoped>
+.layout-tip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12px;
+  color: var(--text2);
+}
 .plan-card { padding-bottom: 14px; }
 .plan-head {
   display: flex;

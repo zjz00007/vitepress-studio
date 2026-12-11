@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NButton, NEmpty, NInput, NModal, NSelect, NSwitch, createDiscreteApi } from 'naive-ui'
-import { api, ApiError } from '../api'
-import { cleanConfig, markDirty, navigate, onSaved, refreshFiles, refreshPages, requestConfigSave, useStudio } from '../store'
-import { columnParentOptions, groupColumns } from '../lib/columns'
+import { api } from '../api'
+import {
+  markDirty,
+  openContent,
+  onSyncEvent,
+  refreshFiles,
+  refreshPages,
+  requestConfigSave,
+  useStudio
+} from '../store'
+import { columnParentOptions, createColumnLabelResolver, groupColumns } from '../lib/columns'
+import { applySidebarMerge } from '../composables/publishFlow'
 import { COLUMN_SLUG_RE, MAX_COLUMN_DEPTH, columnDepth, joinColumnDir } from '../../../shared/columnPath'
 import ColumnSyncModal from '../components/ColumnSyncModal.vue'
 import ConfigSaveBar from '../components/ConfigSaveBar.vue'
-import type { ColumnEntry, ColumnSyncPreviewResponse, SidebarItem } from '../../../shared/types'
+import type { ColumnEntry, ColumnSyncPreviewResponse } from '../../../shared/types'
 
 const { dialog, message } = createDiscreteApi(['message', 'dialog'])
 const studio = useStudio()
@@ -38,9 +47,12 @@ async function loadColumns(): Promise<void> {
 
 onMounted(() => void loadColumns())
 
-/** 栏目显示名：中文映射名优先，否则目录名 */
+/** 与内容管理共用同一套「最长前缀 → 中文名」解析器；表格里已展示目录路径，回退取末段 */
+const labelOf = computed(() => createColumnLabelResolver(studio.config.columns, 'leaf'))
+
+/** 栏目显示名：中文映射名优先，否则末段目录名 */
 function displayName(c: ColumnEntry): string {
-  return c.label ?? c.dir.split('/').pop() ?? c.dir
+  return c.label ?? labelOf.value(c.dir)
 }
 
 /** 栏目页会收录的总文章数（直属 + 子栏目） */
@@ -53,9 +65,9 @@ function totalArticles(c: ColumnEntry): number {
 // solutions / tools 这些顶级栏目混在同一层，用户无法看出「谁属于谁」。
 const rows = computed(() => groupColumns(columns.value))
 
-/** 组头显示名：优先读取映射到该目录的中文名 */
+/** 组头显示名：与栏目名同一解析器（组头都是顶级目录，leaf/full 等价） */
 function groupTitle(dir: string): string {
-  return studio.config.columns?.[dir]?.label ?? dir
+  return labelOf.value(dir)
 }
 
 /** 子栏目缩进：顶级 14px，每深一层加 20px */
@@ -126,6 +138,18 @@ watch(
   }
 )
 
+// 外部文件变动 / 配置变动时刷新（文章数、栏目页状态、中文名）；服务端栏目结构已缓存，重取很轻
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+const offSync = onSyncEvent((type) => {
+  if (type !== 'file-changed' && type !== 'config-changed') return
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => void loadColumns(), 800)
+})
+onUnmounted(() => {
+  offSync()
+  if (refreshTimer) clearTimeout(refreshTimer)
+})
+
 // ---------- 新建栏目（弹窗） ----------
 
 const createVisible = ref(false)
@@ -162,9 +186,7 @@ async function createColumn(): Promise<void> {
     if (!studio.config.columns) studio.config.columns = {}
     studio.config.columns[res.dir] = { label }
     markDirty()
-    await refreshPages()
-    await refreshFiles()
-    await loadColumns()
+    await Promise.all([refreshPages(), refreshFiles(), loadColumns()])
     createVisible.value = false
     // 中文名属于配置写入，必须走 diff 预览确认。创建后直接拉起保存流程：
     // 否则用户容易以为「创建完成」就刷新页面，而磁盘里还没有这条映射，名称会丢。
@@ -225,30 +247,14 @@ async function confirmSync(): Promise<void> {
       columns: studio.config.columns
     })
 
-    // 2. 侧边栏收录（走配置保存流；已接入时直接落盘，否则进底部「保存」）
+    // 2. 侧边栏收录（走配置保存流；栏目页已写入，侧边栏失败只作告警，避免重试时 index hash 失效）
     let sidebarNote = ''
+    let warning: string | undefined
     if (pv.sidebar.addedCount > 0) {
-      const tc = studio.config.themeConfig ?? (studio.config.themeConfig = {})
-      const rec = (
-        Array.isArray(tc.sidebar) ? { '/': tc.sidebar } : (tc.sidebar ?? {})
-      ) as Record<string, SidebarItem[]>
-      rec[pv.sidebar.prefix] = pv.sidebar.mergedItems
-      tc.sidebar = rec
-      // 先置脏：自动保存失败时底部「保存」仍然可见，不会把侧边栏改动留在内存里
-      markDirty()
-      if (studio.injected || studio.managed) {
-        try {
-          await api.applyConfig({ config: cleanConfig(studio.config), baseHash: studio.baseHash })
-          const cfg = await api.getConfig()
-          onSaved(cfg.hash)
-        } catch (e) {
-          sidebarNote =
-            e instanceof ApiError && e.status === 409
-              ? '；侧边栏配置冲突，请在页面底部「保存」按钮处理'
-              : '；侧边栏自动保存失败，请点击页面底部「保存」重试'
-        }
-      } else {
-        sidebarNote = '；侧边栏变更已加入待保存列表，请点击底部「保存」确认'
+      try {
+        sidebarNote = await applySidebarMerge(pv.sidebar.prefix, pv.sidebar.mergedItems)
+      } catch (e) {
+        warning = `栏目页已更新，但侧边栏自动保存失败：${(e as Error).message}；请在页面底部「保存」重试`
       }
     }
 
@@ -262,9 +268,8 @@ async function confirmSync(): Promise<void> {
           ? '（已创建栏目页）'
           : `（已更新 ${res.indexWrites.length} 个栏目页）`
     message.success(`已同步栏目${indexNote}${sidebarNote}`, { duration: 6000 })
-    await refreshPages()
-    await refreshFiles()
-    await loadColumns()
+    if (warning) message.warning(warning, { duration: 8000 })
+    await Promise.all([refreshPages(), refreshFiles(), loadColumns()])
   } catch (e) {
     st.syncing = false
     message.error((e as Error).message)
@@ -282,9 +287,7 @@ function deleteColumn(c: ColumnEntry): void {
     onPositiveClick: async () => {
       try {
         await api.deleteColumn(c.dir)
-        await refreshPages()
-        await refreshFiles()
-        await loadColumns()
+        await Promise.all([refreshPages(), refreshFiles(), loadColumns()])
         message.success(`已删除栏目 ${c.dir}`)
       } catch (e) {
         message.error((e as Error).message)
@@ -389,7 +392,7 @@ function deleteColumn(c: ColumnEntry): void {
                     >
                       同步
                     </button>
-                    <button type="button" class="link" @click="navigate('content')">查看</button>
+                    <button type="button" class="link" @click="openContent(c.dir)">查看</button>
                     <button type="button" class="link danger" @click="deleteColumn(row.col)">删除</button>
                   </div>
                 </td>

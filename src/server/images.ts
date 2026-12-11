@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { Stats } from 'node:fs'
 import type { ImageCategory, ImageItem } from '../shared/types.js'
 
 const IMAGE_MIME: Record<string, string> = {
@@ -14,26 +15,38 @@ const IMAGE_MIME: Record<string, string> = {
   '.bmp': 'image/bmp'
 }
 
-/** 递归扫描 <srcDir>/public/images，返回画廊列表（按修改时间倒序）。images 直下的一级子目录视为分类 */
-export function listImages(srcDirAbs: string): ImageItem[] {
+/**
+ * 递归扫描 <srcDir>/public/images，返回画廊列表（按修改时间倒序）。
+ * images 直下的一级子目录视为分类。
+ * 使用异步 IO：图库很大时不会阻塞 Fastify 事件循环（画廊是高频打开页面）。
+ */
+export async function listImages(srcDirAbs: string): Promise<ImageItem[]> {
   const dir = path.join(srcDirAbs, 'public', 'images')
   const out: ImageItem[] = []
-  const walk = (d: string, depth: number, category: ImageCategory): void => {
+  const walk = async (d: string, depth: number, category: ImageCategory): Promise<void> => {
     if (depth > 8) return
     let entries: fs.Dirent[]
     try {
-      entries = fs.readdirSync(d, { withFileTypes: true })
+      entries = await fs.promises.readdir(d, { withFileTypes: true })
     } catch {
       return
     }
-    for (const e of entries) {
-      const full = path.join(d, e.name)
-      if (e.isDirectory()) {
-        // 仅 images 根下的一级子目录是分类（assets/content），更深层目录沿用当前分类
-        const nextCat = depth === 0 ? (e.name as ImageCategory) : category
-        walk(full, depth + 1, nextCat)
-      } else if (e.isFile() && IMAGE_MIME[path.extname(e.name).toLowerCase()]) {
-        const st = fs.statSync(full)
+    await Promise.all(
+      entries.map(async (e) => {
+        const full = path.join(d, e.name)
+        if (e.isDirectory()) {
+          // 仅 images 根下的一级子目录是分类（assets/content），更深层目录沿用当前分类
+          const nextCat = depth === 0 ? (e.name as ImageCategory) : category
+          await walk(full, depth + 1, nextCat)
+          return
+        }
+        if (!e.isFile() || !IMAGE_MIME[path.extname(e.name).toLowerCase()]) return
+        let st: Stats
+        try {
+          st = await fs.promises.stat(full)
+        } catch {
+          return
+        }
         const rel = path.relative(srcDirAbs, full).replace(/\\/g, '/')
         out.push({
           name: e.name,
@@ -43,10 +56,10 @@ export function listImages(srcDirAbs: string): ImageItem[] {
           size: st.size,
           mtime: st.mtime.toISOString()
         })
-      }
-    }
+      })
+    )
   }
-  walk(dir, 0, '')
+  await walk(dir, 0, '')
   out.sort((a, b) => b.mtime.localeCompare(a.mtime))
   return out
 }
@@ -54,11 +67,12 @@ export function listImages(srcDirAbs: string): ImageItem[] {
 /**
  * 解析画廊图片的物理路径（仅用于本工具内预览缩略图）。
  * 强制限制在 public/ 目录内，防目录穿越；非图片扩展名返回 null。
+ * 一并返回 stat：调用方据此设置 ETag / Last-Modified，避免重复 syscall。
  */
 export function lookupImage(
   srcDirAbs: string,
   relPath: string
-): { abs: string; mime: string } | null {
+): { abs: string; mime: string; stat: Stats } | null {
   const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
   if (!clean.startsWith('public/') || clean.includes('..')) return null
   const abs = path.resolve(srcDirAbs, clean)
@@ -66,8 +80,9 @@ export function lookupImage(
   if (abs !== publicRoot && !abs.startsWith(publicRoot + path.sep)) return null
   const mime = IMAGE_MIME[path.extname(abs).toLowerCase()]
   if (!mime) return null
-  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null
-  return { abs, mime }
+  const stat = fs.statSync(abs, { throwIfNoEntry: false })
+  if (!stat || !stat.isFile()) return null
+  return { abs, mime, stat }
 }
 
 /**

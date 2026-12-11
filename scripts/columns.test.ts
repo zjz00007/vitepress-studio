@@ -14,8 +14,14 @@ import {
   planColumnIndexWrites,
   scanColumnArticleGroups
 } from '../src/server/column.js'
-import { scanColumns } from '../src/server/columns.js'
-import { columnOptions, columnParentOptions } from '../src/client/src/lib/columns.js'
+import { applyColumnConfig, scanColumnStats, scanColumns } from '../src/server/columns.js'
+import { ContentManager } from '../src/server/content.js'
+import { FileManager } from '../src/server/files.js'
+import {
+  columnOptions,
+  columnParentOptions,
+  createColumnLabelResolver
+} from '../src/client/src/lib/columns.js'
 import { COLUMN_SLUG_RE, MAX_COLUMN_DEPTH, columnDepth, joinColumnDir } from '../src/shared/columnPath.js'
 import type { ColumnEntry, PageNode, StudioConfig } from '../src/shared/types.js'
 
@@ -90,6 +96,39 @@ try {
     assert.equal(techWithIndex.hasIndex, true)
     assert.equal(techWithIndex.articles, 0)
     assert.equal(techWithIndex.aggregate, true)
+  })
+
+  write('only-index/index.md', '# 空栏目\n')
+  ok('只有 index.md 的空栏目也计入（articles=0 / hasIndex=true）', () => {
+    const empty = scanColumns(tmp, config).find((c) => c.dir === 'only-index')
+    assert.ok(empty)
+    assert.equal(empty.articles, 0)
+    assert.equal(empty.descendantArticles, 0)
+    assert.equal(empty.aggregate, false)
+    assert.equal(empty.hasIndex, true)
+  })
+
+  ok('scanColumnStats + applyColumnConfig 与 scanColumns 结果一致（计数注入不改语义）', () => {
+    const counts: Record<string, number> = {
+      'tech/guide': 1,
+      'tech/guide/deep': 1,
+      'tech/dev': 1,
+      'tech/product': 1
+    }
+    const stats = scanColumnStats(tmp, (dir) => counts[dir] ?? 0)
+    assert.deepEqual(applyColumnConfig(stats, config), scanColumns(tmp, config))
+  })
+
+  ok('applyColumnConfig 只叠加中文名 / autoList，不改变结构统计', () => {
+    const stats = scanColumnStats(tmp, (dir) => (dir === 'tech/dev' ? 1 : 0))
+    const merged = applyColumnConfig(stats, {
+      columns: { 'tech/dev': { label: '开发实践', autoList: false } }
+    })
+    const dev = merged.find((c) => c.dir === 'tech/dev')!
+    assert.equal(dev.label, '开发实践')
+    assert.equal(dev.autoList, false)
+    const { label: _label, autoList: _autoList, ...structure } = dev
+    assert.deepEqual(structure, stats.find((s) => s.dir === 'tech/dev'))
   })
 
   console.log('[columns] scanColumnArticleGroups：按直接子栏目分组')
@@ -283,6 +322,22 @@ try {
     assert.equal(group.depth, 0)
   })
 
+  console.log('[columns] createColumnLabelResolver：最长前缀命中文名，回退规则显式')
+
+  ok('子目录文章命中最近的已配置父栏目中文名；根目录与未配置目录按 fallback', () => {
+    const full = createColumnLabelResolver(
+      { tech: { label: '技术' }, 'tech/guide': { label: '规范与指南' } },
+      'full'
+    )
+    assert.equal(full(''), '（根目录）')
+    assert.equal(full('/tech/'), '技术')
+    assert.equal(full('tech/guide/deep'), '规范与指南')
+    assert.equal(full('other/a'), 'other/a')
+
+    const leaf = createColumnLabelResolver(undefined, 'leaf')
+    assert.equal(leaf('other/a'), 'a')
+  })
+
   console.log('[columns] 栏目页自动列表：autoList 开关与父级聚合页逐级更新')
 
   ok('ancestorColumnDirs：由深到浅，不含自身与根目录', () => {
@@ -366,6 +421,31 @@ try {
   ok('同步流：目标页无标记时绝不追加（需先加标记）', () => {
     assert.equal(planSync.writes.some((w) => w.kind === 'target'), false)
     assert.ok(planSync.skipped.some((s) => s.dir === 'tech/guide' && s.reason === 'no-marker'))
+  })
+
+  console.log('[columns] ContentManager.columnStats：共享索引与变更失效')
+
+  const content = new ContentManager(new FileManager(tmp))
+  const statsDev = content.columnStats().find((c) => c.dir === 'tech/dev')!
+  ok('冷启动直接复用文章索引给出栏目计数（不额外解析文章）', () => {
+    assert.equal(statsDev.articles, 1)
+    assert.equal(statsDev.hasIndex, false)
+  })
+
+  write('tech/dev/c.md', '---\ntitle: C\ndraft: true\n---\n# C\n')
+  content.markPostPathChanged('tech/dev/c.md', 'change')
+  const statsDevAfter = content.columnStats().find((c) => c.dir === 'tech/dev')!
+  ok('文章改为 draft 后，脏路径通知会让栏目计数失效并刷新', () => {
+    assert.equal(statsDevAfter.articles, 0)
+  })
+
+  const statsTechIndex = content.columnStats().find((c) => c.dir === 'tech')!
+  fs.rmSync(path.join(tmp, 'tech/index.md'), { force: true })
+  content.invalidateColumnStats()
+  const statsTechNoIndex = content.columnStats().find((c) => c.dir === 'tech')!
+  ok('栏目页删除后 invalidateColumnStats 能刷新 hasIndex', () => {
+    assert.equal(statsTechIndex.hasIndex, true)
+    assert.equal(statsTechNoIndex.hasIndex, false)
   })
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true })

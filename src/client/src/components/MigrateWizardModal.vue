@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   NAlert,
   NButton,
@@ -15,6 +15,13 @@ import {
 import { api, ApiError } from '../api'
 import { loadAll } from '../store'
 import { reportSmoke } from '../lib/smoke'
+import {
+  canShowManagedFeature,
+  composeFeaturePatch,
+  hasManagedFeatureOn,
+  suggestedManagedFeatures,
+  type ManagedFeatureId
+} from '../lib/migrateSelection'
 import type { DiffEntry, MigratePreviewResponse, StudioFeatures } from '../../../shared/types'
 
 const props = defineProps<{ show: boolean }>()
@@ -29,6 +36,12 @@ const applying = ref(false)
 const selectedKeys = ref<string[]>([])
 const activeFeatures = ref<string[]>([])
 const wantManaged = ref(false)
+/**
+ * 磁盘上既有的 features（首次预览返回的 proposed.features）。
+ * 勾选只生成 llms/seo/sitemap 增量补丁，服务端再与磁盘基线浅合并，
+ * 避免整对象覆盖把页脚/区块/价格/广告抹掉。
+ */
+const baseFeatures = ref<StudioFeatures | undefined>(undefined)
 
 const KEY_LABELS: Record<string, string> = {
   title: '站点标题',
@@ -49,13 +62,10 @@ const keyLabel = (k: string): string => KEY_LABELS[k] ?? k
 const dynamicSelected = computed(() =>
   (preview.value?.adopt ?? []).filter((a) => a.dynamic && selectedKeys.value.includes(a.key))
 )
-const anyFeatureOn = computed(() => activeFeatures.value.length > 0)
 const siteUrlMissing = computed(() => {
   const p = preview.value
   if (!p) return false
-  const f = p.proposed.features
-  const on = anyFeatureOn.value || !!(f && Object.keys(f).length > 0)
-  return on && !p.proposed.siteUrl
+  return hasManagedFeatureOn(p.proposed.features) && !p.proposed.siteUrl
 })
 
 /** Studio 版已被用户实现顶掉/跳过的能力说明（如实告知，不给无效勾选框） */
@@ -69,83 +79,102 @@ const ownedNotes = computed(() => {
   return notes
 })
 
-/** 勾选框只在「Studio 版真能产生新效果」时出现 */
-function showFeature(k: 'llms' | 'seo' | 'sitemap'): boolean {
+/** 勾选框只在「Studio 版真能产生新效果」或「磁盘上已开启」时出现 */
+function showFeature(k: ManagedFeatureId): boolean {
   const p = preview.value
-  if (!p || !p.featuresHint[k]) return false
-  // llms / sitemap 在已有实现下是纯空操作；seo 仍可补齐缺失的 og/twitter 标签
-  if (k !== 'seo' && p.featuresOwned[k]) return false
-  return true
+  if (!p) return false
+  return canShowManagedFeature(k, p.featuresHint, p.featuresOwned, baseFeatures.value)
 }
 
+// 请求序号：预览可能慢于防抖间隔，只接受最新一次响应，避免旧结果覆盖新勾选
+// （否则「确认接管」会提交上一轮 selected/after/proposed）。
+let refreshSeq = 0
+let openSeq = 0
+
 async function refreshPreview(): Promise<void> {
+  const current = ++refreshSeq
   loading.value = true
   try {
-    const prev = preview.value?.proposed?.features
-    // 未勾选的开关沿用磁盘上的既有值，避免只切一个 feature 就把其它 feature 抹掉
-    const llms = activeFeatures.value.includes('llms') ? { enabled: true } : prev?.llms
-    const seo = activeFeatures.value.includes('seo')
-      ? { perPageMeta: true, autoDescription: true }
-      : prev?.seo
-    const sitemap = activeFeatures.value.includes('sitemap')
-      ? { enabled: true, lastmodFromFile: true }
-      : prev?.sitemap
-    const features: StudioFeatures | undefined = anyFeatureOn.value
-      ? { ...(llms ? { llms } : {}), ...(seo ? { seo } : {}), ...(sitemap ? { sitemap } : {}) }
-      : undefined
-    preview.value = await api.migratePreview({
+    const features = composeFeaturePatch(baseFeatures.value, activeFeatures.value)
+    const res = await api.migratePreview({
       keys: selectedKeys.value,
       features,
       enableManaged: wantManaged.value
     })
+    if (current !== refreshSeq) return
+    preview.value = res
   } catch (e) {
-    message.error((e as Error).message)
+    if (current === refreshSeq) message.error((e as Error).message)
   } finally {
-    loading.value = false
+    if (current === refreshSeq) loading.value = false
   }
 }
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
-let initializing = false
+/** 程序化写入 selectedKeys/activeFeatures 时屏蔽 watch，避免初始化触发无意义刷新 */
+let suppressWatch = false
+/** 有勾选变更尚未反映到 preview（防抖窗口内）：此时不能确认写入，否则会提交旧快照 */
+const pending = ref(false)
 function scheduleRefresh(): void {
-  if (initializing) return
+  if (suppressWatch) return
+  pending.value = true
   if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => void refreshPreview(), 250)
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null
+    pending.value = false
+    void refreshPreview()
+  }, 300)
 }
 
-watch(selectedKeys, scheduleRefresh, { deep: true })
-watch(activeFeatures, scheduleRefresh, { deep: true })
+watch(selectedKeys, scheduleRefresh)
+watch(activeFeatures, scheduleRefresh)
 watch(wantManaged, scheduleRefresh)
 
 watch(
   () => props.show,
   async (v) => {
     if (!v) {
+      // 关闭时作废在途请求，防止响应回来又把 preview 填上
+      openSeq++
+      refreshSeq++
+      if (debounceTimer) clearTimeout(debounceTimer)
+      debounceTimer = null
+      suppressWatch = false
+      pending.value = false
       preview.value = null
+      baseFeatures.value = undefined
+      loading.value = false
       return
     }
+    const current = ++openSeq
     loading.value = true
-    initializing = true
     try {
-      preview.value = await api.migratePreview({ enableManaged: true })
-      if (preview.value.evaluated) {
-        selectedKeys.value = [...preview.value.selected]
-        wantManaged.value = preview.value.enableManaged
-        const h = preview.value.featuresHint
-        const o = preview.value.featuresOwned
-        // 只预勾选 Studio 版真能产生新效果的开关（已有等价实现的会是空操作）
-        activeFeatures.value = (['llms', 'seo', 'sitemap'] as const).filter(
-          (k) => h[k] && (k === 'seo' || !o[k])
-        )
-        // 首次探测到 features 建议时刷新一次，把开关并入 proposed
-        if (activeFeatures.value.length > 0) await refreshPreview()
+      const res = await api.migratePreview({ enableManaged: true })
+      if (current !== openSeq) return
+      preview.value = res
+      if (!res.evaluated) {
+        loading.value = false
+        return
       }
+      // 基线只取第一次响应：后续响应里的 features 已叠加了本向导的补丁，不能回灌
+      const base = res.proposed.features
+      baseFeatures.value = base
+      suppressWatch = true
+      selectedKeys.value = [...res.selected]
+      wantManaged.value = res.enableManaged
+      activeFeatures.value = suggestedManagedFeatures(res.featuresHint, res.featuresOwned, base)
+      // 等这批 watch 回调 flush 完再放开，否则初始化本身会多打一次 preview
+      await nextTick()
+      suppressWatch = false
+      // 首次探测到 features 建议时刷新一次，把开关并入 proposed（base 已开启时 patch 为空，跳过）
+      if (composeFeaturePatch(base, activeFeatures.value)) await refreshPreview()
+      else loading.value = false
     } catch (e) {
-      message.error((e as Error).message)
-      emit('update:show', false)
-    } finally {
-      initializing = false
-      loading.value = false
+      if (current === openSeq) {
+        loading.value = false
+        message.error((e as Error).message)
+        emit('update:show', false)
+      }
     }
   }
 )
@@ -250,7 +279,7 @@ function diffValue(v: unknown): string {
           <label v-for="a in preview.adopt" :key="a.key" class="adopt-row" :class="{ warn: a.dynamic }">
             <NCheckbox :value="a.key" />
             <span class="adopt-name mono">{{ a.key }}</span>
-            <span class="adopt-label">{{ KEY_LABELS[a.key] ?? '' }}</span>
+            <span class="adopt-label">{{ keyLabel(a.key) }}</span>
             <NTag v-if="a.dynamic" size="tiny" type="warning" :bordered="false">动态生成</NTag>
             <span class="adopt-summary mono">{{ a.summary }}</span>
           </label>
@@ -323,12 +352,12 @@ function diffValue(v: unknown): string {
 
     <template #footer>
       <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px">
-        <span v-if="loading && preview" class="small muted">重新预览中…</span>
-        <NButton :disabled="applying || loading" @click="emit('update:show', false)">取消</NButton>
+        <span v-if="(loading && preview) || pending" class="small muted">重新预览中…</span>
+        <NButton :disabled="applying || loading || pending" @click="emit('update:show', false)">取消</NButton>
         <NButton
           type="primary"
           :loading="applying"
-          :disabled="!preview || !preview.evaluated || !!preview.attachError || preview.selected.length === 0 || loading"
+          :disabled="!preview || !preview.evaluated || !!preview.attachError || preview.selected.length === 0 || loading || pending"
           @click="confirmApply"
         >
           确认接管并写入

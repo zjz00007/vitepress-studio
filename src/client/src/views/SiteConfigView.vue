@@ -4,6 +4,7 @@ import { NForm, NFormItem, NGi, NGrid, NInput, NInputNumber, NSelect, NSwitch, c
 import { themeConfig, markDirty, useStudio } from '../store'
 import { api } from '../api'
 import { rebaseShareUrls, replaceSlot } from '../lib/headSlots'
+import { langLabels, localeTextPresets, mergeTranslations, searchTextPresets } from '../lib/localePresets'
 import ImageManagerModal from '../components/ImageManagerModal.vue'
 import ConfigSaveBar from '../components/ConfigSaveBar.vue'
 import HeadEditor from '../components/HeadEditor.vue'
@@ -18,6 +19,18 @@ function ensureFooter() {
   if (!tc().footer) tc().footer = {}
   return tc().footer!
 }
+/** 只读取值，不在渲染期创建对象（空 footer 会被带进下次保存） */
+function footerValue(key: 'message' | 'copyright'): string {
+  return tc().footer?.[key] ?? ''
+}
+function onFooter(key: 'message' | 'copyright', v: string): void {
+  const footer = ensureFooter()
+  if (v.trim()) footer[key] = v
+  else delete footer[key]
+  // 两项都清空时不留空对象（VitePress 的 themeConfig.footer 会误判为已配置）
+  if (!footer.message && !footer.copyright) delete tc().footer
+  markDirty()
+}
 function ensureEditLink() {
   if (tc().editLink === undefined) tc().editLink = {}
   return tc().editLink!
@@ -26,10 +39,6 @@ function ensureOutline() {
   const cur = tc().outline
   if (!cur || typeof cur !== 'object') tc().outline = {}
   return tc().outline!
-}
-function ensureSocial() {
-  if (!tc().socialLinks) tc().socialLinks = []
-  return tc().socialLinks!
 }
 /** lastUpdated 在 1.6.4 主题配置里是对象 */
 function ensureLastUpdated(): LastUpdatedOptions {
@@ -218,14 +227,14 @@ function socialIconName(link: SocialLink): string {
 }
 function onSocialIcon(link: SocialLink, v: string): void {
   link.icon = v === '__custom' ? { svg: '' } : v
-  markDirty()
+  commitSocialDraft()
 }
 function socialSvg(link: SocialLink): string {
   return typeof link.icon === 'object' && link.icon ? link.icon.svg : ''
 }
 function onSocialSvg(link: SocialLink, v: string): void {
   link.icon = { svg: v }
-  markDirty()
+  commitSocialDraft()
 }
 
 const searchEnabled = (): boolean => tc().search !== undefined && tc().search !== false
@@ -275,134 +284,44 @@ function fmtBase(v: string): void {
   markDirty()
 }
 
-function socialLinks(): SocialLink[] {
-  return Array.isArray(tc().socialLinks) ? tc().socialLinks : []
+/**
+ * 社交链接用本地草稿渲染：没有数据时展示一行空表单，但空行不写进配置，
+ * 避免「只进页面看一眼」就落一个空链接。真正填写后才同步到 themeConfig。
+ */
+const socialDraft = ref<SocialLink[]>([])
+watch(
+  () => studio.baseHash,
+  () => loadSocialDraft()
+)
+function loadSocialDraft(): void {
+  const list = Array.isArray(tc().socialLinks) ? tc().socialLinks : []
+  socialDraft.value = list.length ? list.map((l) => ({ ...l })) : [{ icon: 'github', link: '' }]
+}
+loadSocialDraft()
+
+function isBlankSocial(l: SocialLink): boolean {
+  const hasSvg = typeof l.icon === 'object' && !!l.icon.svg.trim()
+  return !l.link.trim() && !hasSvg && !l.ariaLabel?.trim()
+}
+function commitSocialDraft(): void {
+  const rows = socialDraft.value.filter((l) => !isBlankSocial(l))
+  if (rows.length) tc().socialLinks = rows.map((l) => ({ ...l }))
+  else delete tc().socialLinks
+  markDirty()
 }
 function addSocialLink(): void {
-  ensureSocial().push({ icon: 'github', link: '' })
-  markDirty()
+  socialDraft.value.push({ icon: 'github', link: '' })
+  commitSocialDraft()
 }
 function removeSocialLink(i: number): void {
-  const list = ensureSocial()
   // 始终保留一行表单，避免删除后退回空白状态
-  if (list.length <= 1) return
-  list.splice(i, 1)
-  markDirty()
+  if (socialDraft.value.length <= 1) return
+  socialDraft.value.splice(i, 1)
+  commitSocialDraft()
 }
 
 // ---------- 界面文案（内部自动维护，不暴露给用户） ----------
-// VitePress 默认主题的内置文案不会随 lang 翻译，这里按语言内置全套文案，
-// 选择语言时自动写入 themeConfig，用户只需保存，无需手动填写。
-
-/** lang 对应的推荐内置文案。键支持分组：outline.* / docFooter.* / editLink.* / notFound.* */
-const localeTextPresets: Record<string, Record<string, string>> = {
-  'zh-CN': {
-    'outline.label': '页面导航',
-    'docFooter.prev': '上一页',
-    'docFooter.next': '下一页',
-    'editLink.text': '在 GitHub 上编辑此页',
-    'lastUpdated.text': '上次更新',
-    darkModeSwitchLabel: '主题',
-    lightModeSwitchTitle: '切换到浅色模式',
-    darkModeSwitchTitle: '切换到深色模式',
-    sidebarMenuLabel: '菜单',
-    returnToTopLabel: '回到顶部',
-    'notFound.title': '页面未找到',
-    'notFound.quote': '但如果你不改变方向，继续寻找，也许最终会到达你想去的地方。',
-    'notFound.linkLabel': '返回首页',
-    'notFound.linkText': '带我回家'
-  },
-  'zh-TW': {
-    'outline.label': '頁面導航',
-    'docFooter.prev': '上一頁',
-    'docFooter.next': '下一頁',
-    'editLink.text': '在 GitHub 上編輯此頁',
-    'lastUpdated.text': '上次更新',
-    darkModeSwitchLabel: '主題',
-    lightModeSwitchTitle: '切換到淺色模式',
-    darkModeSwitchTitle: '切換到深色模式',
-    sidebarMenuLabel: '選單',
-    returnToTopLabel: '回到頂部',
-    'notFound.title': '頁面未找到',
-    'notFound.quote': '但如果你不改變方向，繼續尋找，也許最終會到達你想去的地方。',
-    'notFound.linkLabel': '返回首頁',
-    'notFound.linkText': '帶我回家'
-  },
-  en: {
-    'outline.label': 'On this page',
-    'docFooter.prev': 'Previous page',
-    'docFooter.next': 'Next page',
-    'editLink.text': 'Edit this page',
-    'lastUpdated.text': 'Last updated',
-    darkModeSwitchLabel: 'Theme',
-    lightModeSwitchTitle: 'Switch to light theme',
-    darkModeSwitchTitle: 'Switch to dark theme',
-    sidebarMenuLabel: 'Menu',
-    returnToTopLabel: 'Return to top',
-    'notFound.title': 'PAGE NOT FOUND',
-    'notFound.quote': "But if you don't change your direction, and if you keep looking, you may end up where you are heading.",
-    'notFound.linkLabel': 'go to home',
-    'notFound.linkText': 'Take me home'
-  },
-}
-
-/** 本地搜索文案预设；localeIndex 单语言站点固定为 root */
-const searchTextPresets: Record<string, LocalSearchTranslations> = {
-  'zh-CN': {
-    button: { buttonText: '搜索', buttonAriaLabel: '搜索' },
-    modal: {
-      displayDetails: '显示详细列表',
-      resetButtonTitle: '重置搜索',
-      backButtonTitle: '关闭搜索',
-      noResultsText: '没有找到相关结果',
-      footer: {
-        selectText: '选择',
-        selectKeyAriaLabel: '回车键',
-        navigateText: '切换',
-        navigateUpKeyAriaLabel: '上方向键',
-        navigateDownKeyAriaLabel: '下方向键',
-        closeText: '关闭',
-        closeKeyAriaLabel: 'Esc 键'
-      }
-    }
-  },
-  'zh-TW': {
-    button: { buttonText: '搜尋', buttonAriaLabel: '搜尋' },
-    modal: {
-      displayDetails: '顯示詳細清單',
-      resetButtonTitle: '重設搜尋',
-      backButtonTitle: '關閉搜尋',
-      noResultsText: '沒有找到相關結果',
-      footer: {
-        selectText: '選擇',
-        selectKeyAriaLabel: 'Enter 鍵',
-        navigateText: '切換',
-        navigateUpKeyAriaLabel: '上方向鍵',
-        navigateDownKeyAriaLabel: '下方向鍵',
-        closeText: '關閉',
-        closeKeyAriaLabel: 'Esc 鍵'
-      }
-    }
-  },
-  en: {
-    button: { buttonText: 'Search', buttonAriaLabel: 'Search' },
-    modal: {
-      displayDetails: 'Display detailed list',
-      resetButtonTitle: 'Reset search',
-      backButtonTitle: 'Close search',
-      noResultsText: 'No results for',
-      footer: {
-        selectText: 'to select',
-        selectKeyAriaLabel: 'enter',
-        navigateText: 'to navigate',
-        navigateUpKeyAriaLabel: 'up arrow',
-        navigateDownKeyAriaLabel: 'down arrow',
-        closeText: 'to close',
-        closeKeyAriaLabel: 'escape'
-      }
-    }
-  },
-}
+// 各语言的内置文案在 lib/localePresets.ts，这里只负责按当前语言写入 themeConfig。
 
 function ensureDocFooter() {
   if (!tc().docFooter) tc().docFooter = {}
@@ -452,22 +371,6 @@ function setLocaleText(path: string, value: string): void {
   }
 }
 
-/** 递归合并搜索文案；onlyEmpty=true 时只补空白项 */
-function mergeTranslations(target: Record<string, unknown>, source: Record<string, unknown>, onlyEmpty: boolean): boolean {
-  let changed = false
-  for (const [k, v] of Object.entries(source)) {
-    const cur = target[k]
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      if (!cur || typeof cur !== 'object') target[k] = {}
-      if (mergeTranslations(target[k] as Record<string, unknown>, v as Record<string, unknown>, onlyEmpty)) changed = true
-    } else if (onlyEmpty ? !cur : cur !== v) {
-      target[k] = v
-      changed = true
-    }
-  }
-  return changed
-}
-
 /** 写入用：确保本地搜索文案对象存在 */
 function ensureSearchTrans(): LocalSearchTranslations {
   const search = tc().search
@@ -477,8 +380,6 @@ function ensureSearchTrans(): LocalSearchTranslations {
   const root = (locales.root ??= {})
   return (root.translations ??= {})
 }
-
-const langLabels: Record<string, string> = { 'zh-CN': '简体中文', 'zh-TW': '繁体中文', en: '英文' }
 
 /**
  * 按当前语言内置文案填充 themeConfig。用户无需手动填写任何文案字段。
@@ -520,10 +421,6 @@ function onLangChange(v: string): void {
 // 进入页面时补齐历史配置里缺失的文案（不覆盖已有值），避免"选了中文却还是英文"
 onMounted(() => {
   applyLocalePreset(true)
-  // 社交链接没有数据时直接展示一行表单，避免只出现空状态提示
-  if (!Array.isArray(tc().socialLinks) || tc().socialLinks.length === 0) {
-    tc().socialLinks = [{ icon: 'github', link: '' }]
-  }
 })
 
 // ---------- Logo：从图片库选择 / 上传 ----------
@@ -793,7 +690,7 @@ onBeforeUnmount(() => {
         <NFormItem label="最后更新时间">
           <div class="search-switch-field">
             <NSwitch :value="studio.config.lastUpdated === true" @update:value="onLastUpdated" />
-            <span class="hint">按 Git 提交时间显示；关闭后不显示</span>
+            <span class="hint">按 Git 提交时间显示</span>
           </div>
         </NFormItem>
       </NForm>
@@ -815,9 +712,6 @@ onBeforeUnmount(() => {
           <NInput value="classic（当前版本固定）" disabled />
         </NFormItem>
       </NForm>
-      <div class="hint">
-        Carbon Ads 渲染在文档页右侧目录下方；官方当前版本固定 classic。自定义广告卡在「功能扩展 → 自定义广告位」。
-      </div>
     </div>
 
     <div id="sec-layout" class="card sec">
@@ -917,7 +811,6 @@ onBeforeUnmount(() => {
         <NFormItem label="启用搜索">
           <div class="search-switch-field">
             <NSwitch :value="searchEnabled()" @update:value="onSearchToggle" />
-            <span class="hint">自动写入搜索文案，语言随站点配置同步</span>
           </div>
         </NFormItem>
       </NForm>
@@ -944,14 +837,14 @@ onBeforeUnmount(() => {
     </div>
 
     <div id="sec-social" class="card sec">
-      <div class="card-title">社交链接 <span class="card-sub">按平台填写主页地址，不需要可留空</span></div>
+      <div class="card-title">社交链接</div>
       <div class="social-link-head">
         <span>图标类型</span>
         <span>主页链接</span>
         <span>无障碍标签</span>
         <span class="social-link-head-ops" aria-hidden="true" />
       </div>
-      <div v-for="(value, i) in socialLinks()" :key="i" class="social-link-row">
+      <div v-for="(value, i) in socialDraft" :key="i" class="social-link-row">
         <div class="social-link-main">
           <NSelect
             :value="socialIconName(value)"
@@ -961,12 +854,12 @@ onBeforeUnmount(() => {
           <NInput
             :value="value.link"
             placeholder="https://github.com/yourname"
-            @update:value="(v: string) => { value.link = v; markDirty() }"
+            @update:value="(v: string) => { value.link = v; commitSocialDraft() }"
           />
           <NInput
             :value="value.ariaLabel ?? ''"
             placeholder="aria-label（可选）"
-            @update:value="(v: string) => { value.ariaLabel = v || undefined; markDirty() }"
+            @update:value="(v: string) => { value.ariaLabel = v || undefined; commitSocialDraft() }"
           />
           <NButton
             size="small"
@@ -974,7 +867,7 @@ onBeforeUnmount(() => {
             type="error"
             class="social-link-remove"
             title="删除此链接"
-            :disabled="socialLinks().length <= 1"
+            :disabled="socialDraft.length <= 1"
             @click="removeSocialLink(i)"
           >
             ×
@@ -1016,10 +909,10 @@ onBeforeUnmount(() => {
       <div class="card-title">页脚</div>
       <NForm label-placement="left" label-align="right" label-width="110px">
         <NFormItem label="页脚文案">
-          <NInput :value="ensureFooter().message ?? ''" placeholder="如：Powered by VitePress" @update:value="(v: string) => { ensureFooter().message = v || undefined; markDirty() }" />
+          <NInput :value="footerValue('message')" placeholder="如：Powered by VitePress" @update:value="(v: string) => onFooter('message', v)" />
         </NFormItem>
         <NFormItem label="版权信息">
-          <NInput :value="ensureFooter().copyright ?? ''" placeholder="如：© 2026 Your Name" @update:value="(v: string) => { ensureFooter().copyright = v || undefined; markDirty() }" />
+          <NInput :value="footerValue('copyright')" placeholder="如：© 2026 Your Name" @update:value="(v: string) => onFooter('copyright', v)" />
         </NFormItem>
       </NForm>
     </div>
