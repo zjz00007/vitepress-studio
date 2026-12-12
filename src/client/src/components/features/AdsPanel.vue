@@ -106,7 +106,7 @@ function clearImage(i: number): void {
               placeholder="跳转链接（选填，如 https://…）"
               @update:value="(v: string) => setAdLink(i, v)"
             />
-            <span class="hint">卡片即图片本身，点击整张卡片跳转。</span>
+            <span class="hint"></span>
           </div>
         </div>
       </div>

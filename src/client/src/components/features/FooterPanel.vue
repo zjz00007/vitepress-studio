@@ -174,7 +174,7 @@ function onLinkPicked(link: string): void {
           <NButton size="tiny" quaternary type="error" @click="removeLink(i)">×</NButton>
         </div>
       </div>
-      <p class="hint footer-link-hint">「选页面」可选站内页面或自定义网址；链接留空时该条只显示文字。</p>
+      <p class="hint footer-link-hint"></p>
     </template>
 
     <ImageManagerModal v-model:show="logoShow" @insert="onLogoPicked" />

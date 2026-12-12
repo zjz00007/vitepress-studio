@@ -14,7 +14,7 @@ const studio = useStudio()
 
 <template>
   <div v-if="!dirtyOnly || studio.dirty" class="row form-actions">
-    <NButton size="small" @click="requestConfigDiscard">放弃修改</NButton>
+    <NButton @click="requestConfigDiscard">放弃修改</NButton>
     <NButton type="primary" :loading="studio.saving" @click="requestConfigSave">保存</NButton>
   </div>
 </template>

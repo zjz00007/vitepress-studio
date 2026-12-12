@@ -2,7 +2,7 @@
 /**
  * robots.txt 面板：规则内容 + 自动追加 Sitemap 行。
  * 写 studio.config.features.robots，由托管运行时在构建期消费；
- * public/robots.txt 存在时以用户文件为准（面板里明确提示）。
+ * 开关打开即覆盖 public/robots.txt 复制出的同名产物（源文件不受影响）。
  */
 import { computed } from 'vue'
 import { NButton, NInput, NSwitch } from 'naive-ui'
@@ -45,7 +45,7 @@ function onAutoSitemap(on: boolean): void {
       <strong>启用后可配置</strong>
       <p>
         构建结束生成 <code>dist/robots.txt</code>，用于控制搜索引擎与 AI 爬虫；可按站点网址自动追加 Sitemap 行。
-        项目已有 <code>public/robots.txt</code> 时以该文件为准，此处不会覆盖。
+        开启后以这里的规则为准：已有 <code>public/robots.txt</code> 不会被修改，但不再进入产物。
       </p>
     </div>
     <template v-else>
@@ -70,9 +70,10 @@ function onAutoSitemap(on: boolean): void {
         <span>未填写站点网址，不会自动追加 Sitemap 行。</span>
         <NButton size="tiny" text type="primary" @click="navigate('site')">去填写</NButton>
       </div>
-      <div class="inline-note robots-note">
-        项目 <code>public/robots.txt</code> 已存在时，构建时以该文件为准，此处不会覆盖。
-      </div>
+      <!-- <div class="inline-note robots-note">
+        开启后构建产物 <code>dist/robots.txt</code> 以这里的规则为准，<code>public/robots.txt</code>
+        源文件不会被修改；关闭开关即恢复使用它。
+      </div> -->
     </template>
   </div>
 </template>

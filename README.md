@@ -142,11 +142,25 @@ export default defineConfig({
 ```bash
 vp-studio [options]
 
-  -p, --port <n>   服务端口（默认 4839）
-  --no-open        不自动打开浏览器
-  --cwd <dir>      项目根目录（默认当前目录）
-  -h, --help       显示帮助
+  -p, --port <n>              服务端口（默认 4839）
+  --no-open                   不自动打开浏览器
+  --cwd <dir>                 项目根目录（默认当前目录）
+  -h, --help                  显示帮助
+
+# 服务端模式（账号认证，适合部署到 VPS）
+  --server                    启用认证 / 禁用初始化向导 / 默认 no-open
+  --host <addr>               绑定地址（Docker 用 0.0.0.0）
+  --public-url <url>          浏览器访问地址，如 https://studio.example.com
+  --allowed-host <host>       额外允许的 Host（可重复 / 逗号分隔）
+  --allowed-origin <origin>   额外允许的 Origin（可重复 / 逗号分隔）
+  --data-dir <dir>            账号 / 会话 / 审计库目录（默认 .vitepress/.studio）
+  --admin-user <name>         首次启动的管理员用户名（默认 admin）
+  --admin-password <pwd>      首次启动的管理员密码（建议用环境变量）
 ```
+
+服务端模式的完整部署、HTTPS 反代、备份与排错见 [SERVER-DEPLOY.md](./SERVER-DEPLOY.md)。
+
+> 默认本地模式行为不变：只监听 `127.0.0.1`、无认证、自动打开浏览器；只有显式加 `--server` 才会启用账号体系。不加 `--server` 时不能把 `--host` 绑到公网地址（会直接拒绝启动）。
 
 `vp-studio` 这个命令名来自 `package.json` 的 `bin` 字段，**只有安装后才存在**。没有安装时用 npx 等价形式：
 
@@ -175,14 +189,15 @@ npm run start        # 运行已构建的 CLI
 
 ## 数据与安全
 
-- 配置、Markdown、图片等仍然保存在你的项目里，不使用数据库。
+- 配置、Markdown、图片等仍然以文件系统为准；SQLite 只保存 Studio 自己的账号、会话、登录限流、审计与少量设置。
+- 本地模式（默认）：不创建数据库、不启用认证，服务只监听 `127.0.0.1`。
+- 服务端模式（`--server`）：账号库位于 `<data-dir>/studio.db`，默认 `<vitepressDir>/.studio/studio.db`；一个数据目录只允许一个 Studio 实例。
 - 备份目录：`<vitepressDir>/.studio/backup/`。
-- 服务只监听 `127.0.0.1`，不对外网或局域网开放。
 - 写入接口只允许操作文档目录内的普通内容路径，拒绝 `.vitepress`、`.studio`、`.git`、`node_modules` 等受保护目录。
 - Markdown / 整文件写入必须携带 `baseHash`（乐观锁），文件不存在返回 404；确需强制覆盖时显式传 `force: true`，不会因为漏传参数而无锁覆盖。
 - 初始化向导执行的子进程参数经白名单校验（`packageManager` / `siteDir` / `title`），并统一走安全封装，不拼接 shell 字符串。
 - 删除、重命名、诊断修复、栏目发布等写入路径都会先备份。
-- 本项目定位为本地单用户工具，不提供账号体系或多用户并发协作。
+- 默认定位是本地单用户工具；`--server` 面向单站点小团队，提供 `admin` / `editor` 两级角色。不做多租户或水平扩容。
 
 更完整的架构与维护说明见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 

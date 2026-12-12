@@ -3,7 +3,7 @@ import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { StringDecoder } from 'node:string_decoder'
-import { spawnSafe } from './shell.js'
+import { childEnv, spawnSafe } from './shell.js'
 import type { BuildStats, BuildStatusResponse, SmokeResult } from '../shared/types.js'
 
 /** 前后端共用的状态类型；保留别名供 scripts/build.test.ts 引用 */
@@ -69,7 +69,7 @@ export class BuildScheduler {
       // 本地 node 直调保持 args 数组 + shell:false
       child = spawnSafe(command, args, {
         cwd: this.root,
-        env: { ...process.env },
+        env: childEnv(),
         windowsHide: true
       })
     } catch (e) {

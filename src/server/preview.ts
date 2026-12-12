@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { spawnSafe } from './shell.js'
+import { childEnv, spawnSafe } from './shell.js'
 
 export interface PreviewStatus {
   running: boolean
@@ -22,23 +22,31 @@ export class PreviewScheduler {
   private child: ChildProcess | null = null
   private logs: string[] = []
   private startedAt: string | null = null
+  private publicUrl: string | undefined
 
   constructor(
     private root: string,
     private srcDir: string,
     // 避开 Windows 保留端口段（netsh interface ipv4 show excludedportrange tcp），
     // 本机 5273–5372 / 5538–5637 被排除，故默认用 5388
-    private port = 5388
-  ) {}
+    private port = 5388,
+    /** dev 子进程绑定地址；Docker 反代时用 0.0.0.0 */
+    private host = '127.0.0.1',
+    /** 服务端模式下给浏览器打开的公开预览地址（如 https://preview.example.com） */
+    publicUrl?: string
+  ) {
+    this.publicUrl = publicUrl?.replace(/\/+$/, '') || undefined
+  }
 
   isRunning(): boolean {
     return this.child !== null && this.child.exitCode === null && !this.child.killed
   }
 
   status(): PreviewStatus {
+    const localHost = this.host === '0.0.0.0' || this.host === '::' ? '127.0.0.1' : this.host
     return {
       running: this.isRunning(),
-      url: `http://127.0.0.1:${this.port}`,
+      url: this.publicUrl ?? `http://${localHost}:${this.port}`,
       port: this.port,
       logs: this.logs.slice(-MAX_LOG_LINES),
       startedAt: this.startedAt
@@ -56,7 +64,7 @@ export class PreviewScheduler {
       // spawnSafe：Windows 的 npx.cmd 会自动经 shell（此前固定 shell:false 会直接抛 EINVAL）
       child = spawnSafe(command, args, {
         cwd: this.root,
-        env: { ...process.env },
+        env: childEnv(),
         windowsHide: true
       })
     } catch (e) {
@@ -128,7 +136,7 @@ export class PreviewScheduler {
       if (fs.existsSync(binJs)) {
         return {
           command: process.execPath,
-          args: [binJs, 'dev', this.srcDir, '--port', String(this.port), '--host', '127.0.0.1']
+          args: [binJs, 'dev', this.srcDir, '--port', String(this.port), '--host', this.host]
         }
       }
       throw new Error('local vitepress bin not found')
@@ -137,7 +145,7 @@ export class PreviewScheduler {
       const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
       return {
         command: npx,
-        args: ['vitepress', 'dev', this.srcDir, '--port', String(this.port), '--host', '127.0.0.1']
+        args: ['vitepress', 'dev', this.srcDir, '--port', String(this.port), '--host', this.host]
       }
     }
   }

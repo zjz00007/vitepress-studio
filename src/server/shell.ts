@@ -40,6 +40,16 @@ export function toShellCommand(command: string, args: string[]): string {
 }
 
 /**
+ * 给站点子进程（vitepress dev / build、初始化命令）用的环境变量。
+ * 站点配置是用户代码，构建时会执行；不要把 Studio 的管理员密码泄给它。
+ */
+export function childEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra }
+  delete env.VP_STUDIO_ADMIN_PASSWORD
+  return env
+}
+
+/**
  * 安全 spawn：
  * - 需要 shell → 单字符串形式（无 args 数组，不触发 DEP0190）
  * - 否则 → args 数组 + shell:false（路径含空格也不会被截断）

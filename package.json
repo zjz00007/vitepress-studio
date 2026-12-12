@@ -1,7 +1,7 @@
 {
   "name": "vitepress-studio",
-  "version": "0.6.0",
-  "description": "VitePress 可视化配置管理工具：CLI + 本地浏览器后台",
+  "version": "0.7.0",
+  "description": "VitePress 可视化配置管理工具：CLI + 浏览器后台（本地 / 服务端模式）",
   "type": "module",
   "license": "MIT",
   "author": "VitePress Studio <zjz07@163.com> (https://www.sssi.cn)",
@@ -29,12 +29,13 @@
   "files": [
     "bin",
     "dist",
-    "CONFIG-COVERAGE.md"
+    "CONFIG-COVERAGE.md",
+    "SERVER-DEPLOY.md"
   ],
   "scripts": {
     "dev:client": "node scripts/copy-vditor.mjs && vite --config vite.config.client.ts",
     "dev:server": "tsx watch src/server/cli/index.ts",
-    "test": "tsx scripts/headslots.test.ts && tsx scripts/managed.test.ts && tsx scripts/zip.test.ts && tsx scripts/backup.test.ts && tsx scripts/diagnostics.test.ts && tsx scripts/adopt.test.ts && tsx scripts/migrate.test.ts && tsx scripts/migrateSelection.test.ts && tsx scripts/setupTakeover.test.ts && tsx scripts/autosidebar.test.ts && tsx scripts/columns.test.ts && tsx scripts/build.test.ts && tsx scripts/homeLayout.test.ts && tsx scripts/theme.test.ts && tsx scripts/features.test.ts && tsx scripts/onboarding.test.ts",
+    "test": "tsx scripts/headslots.test.ts && tsx scripts/managed.test.ts && tsx scripts/zip.test.ts && tsx scripts/backup.test.ts && tsx scripts/diagnostics.test.ts && tsx scripts/adopt.test.ts && tsx scripts/migrate.test.ts && tsx scripts/migrateSelection.test.ts && tsx scripts/setupTakeover.test.ts && tsx scripts/autosidebar.test.ts && tsx scripts/columns.test.ts && tsx scripts/build.test.ts && tsx scripts/homeLayout.test.ts && tsx scripts/theme.test.ts && tsx scripts/features.test.ts && tsx scripts/onboarding.test.ts && tsx scripts/auth.test.ts",
     "build": "npm run build:client && npm run build:server",
     "build:client": "node scripts/copy-vditor.mjs && vite build --config vite.config.client.ts",
     "build:server": "tsc -p tsconfig.server.json",
@@ -43,6 +44,7 @@
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",
+    "better-sqlite3": "^12.11.1",
     "chokidar": "^4.0.1",
     "fastify": "^5.2.1",
     "gray-matter": "^4.0.3",
@@ -52,6 +54,7 @@
   "devDependencies": {
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-markdown": "^6.3.1",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.3.0",
     "@vitejs/plugin-vue": "^6.0.0",
     "codemirror": "^6.0.1",

@@ -148,7 +148,7 @@ export interface SitemapFeatureConfig {
 
 /**
  * robots.txt 自动生成（构建结束输出 dist/robots.txt）。
- * 项目已有 public/robots.txt 时以该文件为准，运行时不覆盖。
+ * 开关打开即覆盖 public/robots.txt 复制出的同名产物，public 源文件不受影响。
  */
 export interface RobotsFeatureConfig {
   enabled?: boolean

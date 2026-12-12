@@ -226,7 +226,7 @@ function onPicked(route: string): void {
     <div class="card layout-card">
       <div class="card-title">
         页面版式
-        <span class="card-sub">拖动调整首页区块顺序；官方 Hero / 特性区固定在最前</span>
+        <span class="card-sub">调整区块顺序</span>
       </div>
       <draggable v-model="orderRows" item-key="id" handle=".order-drag" animation="150" @end="persistOrder">
         <template #item="{ element, index }">
@@ -244,12 +244,11 @@ function onPicked(route: string): void {
           </div>
         </template>
       </draggable>
-      <div class="hint layout-hint">只影响 Studio 区块之间的顺序；未启用或没有内容的区块会自动跳过。</div>
     </div>
 
     <!-- ============ CTA 横幅 ============ -->
     <div class="card">
-      <div class="card-title">CTA 横幅 <span class="card-sub">行动号召区：标题 + 说明 + 主/次按钮</span></div>
+      <div class="card-title">CTA 横幅</div>
       <template v-if="ctaBlocks.length">
         <div v-for="b in ctaBlocks" :key="b.__uid" class="block-card">
           <div class="block-head">
@@ -293,7 +292,7 @@ function onPicked(route: string): void {
 
     <!-- ============ 卡片组 ============ -->
     <div class="card">
-      <div class="card-title">卡片组 <span class="card-sub">链接卡片集合：图标 + 标题 + 描述 + 链接</span></div>
+      <div class="card-title">卡片组</div>
       <template v-if="cardBlocks.length">
         <div v-for="b in cardBlocks" :key="b.__uid" class="block-card">
           <div class="block-head">
@@ -363,7 +362,7 @@ function onPicked(route: string): void {
 
     <!-- ============ 图片墙 ============ -->
     <div class="card">
-      <div class="card-title">图片墙 <span class="card-sub">图片网格：图片 + 说明 + 跳转页面</span></div>
+      <div class="card-title">图片墙</div>
       <template v-if="galleryBlocks.length">
         <div v-for="b in galleryBlocks" :key="b.__uid" class="block-card">
           <div class="block-head">

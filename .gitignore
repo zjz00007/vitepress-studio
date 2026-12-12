@@ -9,6 +9,16 @@ src/client/public/vditor/
 *.log
 *.zip
 
+# 服务端数据（账号 / 会话 / 审计 / 备份）
+data/
+.env
+*.db
+*.db-wal
+*.db-shm
+test-cookies.txt
+editor-cookies.txt
+ed.txt
+
 # OS / editor
 .DS_Store
 Thumbs.db

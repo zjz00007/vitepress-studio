@@ -97,11 +97,43 @@ import { attachmentDisposition, zipDirectory } from './zip.js'
 import { diagnoseProject, fixDiagnostics, type DiagnosticItem } from './diagnostics.js'
 import { buildDeployConfig, applyDeployConfig, type DeployPlatform } from './deploy.js'
 import { cleanupThemeFiles, planThemeFiles, readThemeManifest, syncThemeFiles } from './theme.js'
+import { registerSecurityHooks } from './security.js'
+import { AuthStore } from './authStore.js'
+import { openDatabase, type StudioDatabase } from './db.js'
+import { ensureInitialAdmin, registerAuthGuard, registerAuthRoutes } from './authRoutes.js'
+import { resolveDataDir } from './instanceLock.js'
+
+/** 稳定序列化：忽略对象 key 顺序，用于比较 editor 提交的配置是否越界 */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  const obj = value as Record<string, unknown>
+  return `{${Object.keys(obj)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`)
+    .join(',')}}`
+}
 
 export interface ServerOptions {
   root: string
   host: string
   port: number
+  /** 服务端模式：强制认证、默认禁用初始化向导、绑定可配置 */
+  serverMode?: boolean
+  /** 浏览器访问地址（如 https://studio.example.com），用于 Host/Origin 白名单与 Cookie Secure */
+  publicUrl?: string
+  allowedHosts?: string[]
+  allowedOrigins?: string[]
+  /** 账号 / 会话 / 审计库所在目录；默认 <root>/.vitepress/.studio */
+  dataDir?: string
+  trustProxy?: boolean
+  disableSetup?: boolean
+  logLevel?: string
+  previewHost?: string
+  previewPublicUrl?: string
+  /** 首次启动播种管理员（通常来自环境变量） */
+  adminUser?: string
+  adminPassword?: string
 }
 
 export interface ServerContext {
@@ -115,39 +147,25 @@ export interface ServerContext {
   build: BuildScheduler
 }
 
-// ---------- 安全边界 ----------
-
-const LOCAL_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/
-const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/
-
-function registerSecurityHooks(app: FastifyInstance): void {
-  // Host 校验：防御 DNS rebinding（绑定地址之外的第一道补充）
-  app.addHook('onRequest', async (req, reply) => {
-    reply.header('X-Content-Type-Options', 'nosniff')
-    const host = (req.headers.host ?? '').toLowerCase().trim()
-    if (!LOCAL_HOST_RE.test(host)) {
-      return sendForbidden(reply, `非法 Host: ${host}`)
-    }
-    const origin = req.headers.origin
-    // Origin 校验仅为 best-effort hardening，非浏览器客户端无 Origin 会被放行，
-    // 首要边界始终是服务只绑定 127.0.0.1
-    if (origin && !LOCAL_ORIGIN_RE.test(origin)) {
-      return sendForbidden(reply, `非法 Origin: ${origin}`)
-    }
-  })
-}
-
-function sendForbidden(reply: FastifyReply, message: string): FastifyReply {
-  return reply.code(403).send({ error: message })
-}
-
 // ---------- 服务 ----------
 
 export async function createServer(opts: ServerOptions): Promise<FastifyInstance> {
-  // 图片上传走 base64 JSON，适度放宽请求体上限；服务仅监听本机。
-  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 })
+  const serverMode = Boolean(opts.serverMode)
+  const setupDisabled = serverMode || Boolean(opts.disableSetup)
 
-  registerSecurityHooks(app)
+  // 图片上传走 base64 JSON，适度放宽请求体上限。
+  const app = Fastify({
+    logger: opts.logLevel ? { level: opts.logLevel } : false,
+    bodyLimit: 20 * 1024 * 1024,
+    trustProxy: opts.trustProxy ?? false
+  })
+
+  registerSecurityHooks(app, {
+    serverMode,
+    publicUrl: opts.publicUrl,
+    allowedHosts: opts.allowedHosts,
+    allowedOrigins: opts.allowedOrigins
+  })
   app.setErrorHandler((error, _req, reply) => {
     const err = error as Error & { statusCode?: number }
     const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500
@@ -165,7 +183,13 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       injectedContent: null,
       files,
       content: new ContentManager(files),
-      preview: new PreviewScheduler(opts.root, detect.info.srcDir),
+      preview: new PreviewScheduler(
+        opts.root,
+        detect.info.srcDir,
+        5388,
+        opts.previewHost ?? '127.0.0.1',
+        opts.previewPublicUrl
+      ),
       sync,
       build: new BuildScheduler(opts.root, detect.info.srcDir)
     }
@@ -173,7 +197,41 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 
   // 未识别到项目时也构建 ctx（管理器闲置不用），由 preHandler 拦截业务路由，
   // 初始化向导完成后 recheck 原地重建。
-  let ctx: ServerContext = buildContext(detectProject(opts.root))
+  const initialDetect = detectProject(opts.root)
+  if (serverMode && !initialDetect.info.isVitePressProject) {
+    throw new Error(
+      '服务端模式要求 --cwd 指向已存在的 VitePress 项目；初始化向导在服务端模式默认关闭，请先在本地初始化或手动放好站点。'
+    )
+  }
+  let ctx: ServerContext = buildContext(initialDetect)
+
+  // 账号 / 会话 / 审计库只在服务端模式启用；本地模式零变化
+  let db: StudioDatabase | null = null
+  let cleanupTimer: NodeJS.Timeout | null = null
+  if (serverMode) {
+    const dataDir = resolveDataDir(opts.root, opts.dataDir)
+    db = openDatabase(path.join(dataDir, 'studio.db'))
+    const store = new AuthStore(db)
+    const created = await ensureInitialAdmin(store, {
+      username: opts.adminUser,
+      password: opts.adminPassword
+    })
+    if (created) console.log('  ✔ 已创建初始管理员账号')
+    const secureCookie = (opts.publicUrl ?? '').startsWith('https://')
+    registerAuthGuard(app, store, { secureCookie })
+    registerAuthRoutes(app, { store, secureCookie })
+
+    // 每小时清理过期会话与 90 天前审计；unref 不阻塞进程退出
+    cleanupTimer = setInterval(() => {
+      try {
+        store.pruneSessions()
+        store.audit.prune(90)
+      } catch {
+        /* 清理失败不影响主流程 */
+      }
+    }, 60 * 60 * 1000)
+    cleanupTimer.unref()
+  }
 
   function startSync(): void {
     ctx.sync.start(ctx.detect.srcDirAbs, ctx.detect.info.vitepressDir, [
@@ -182,11 +240,24 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   }
   if (ctx.detect.info.isVitePressProject) startSync()
 
-  // 初始化向导完成前，除项目/向导/事件端点外一律拒绝
+  // 初始化向导完成前，除项目/向导/事件端点外一律拒绝；服务端模式默认禁用向导
   app.addHook('preHandler', async (req, reply) => {
     const url = req.url.split('?')[0]
     if (!url.startsWith('/api/')) return
-    if (url === '/api/project' || url === '/api/events' || url.startsWith('/api/setup/')) return
+    if (setupDisabled && url.startsWith('/api/setup/')) {
+      return reply.code(403).send({ error: '服务端模式已禁用初始化向导' })
+    }
+    if (
+      url === '/api/project' ||
+      url === '/api/events' ||
+      url === '/api/health' ||
+      url.startsWith('/api/setup/') ||
+      // 本地模式没有 /api/auth/* 路由，必须让它正常返回 404 供前端判断「认证未启用」；
+      // 服务端模式启动时就要求项目已存在，放行也不影响初始化门禁。
+      url.startsWith('/api/auth/')
+    ) {
+      return
+    }
     if (!ctx.detect.info.isVitePressProject) {
       return reply.code(503).send({ error: '项目尚未初始化，请先完成初始化向导' })
     }
@@ -214,6 +285,9 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     }
     return reply.code(404).send({ error: `未找到: ${req.method} ${url}` })
   })
+
+  // ---- 健康检查（Docker / 反代探测；不暴露任何敏感信息） ----
+  app.get('/api/health', async () => ({ ok: true, uptime: process.uptime() }))
 
   // ---- 项目信息 ----
   app.get('/api/project', async () => {
@@ -288,9 +362,28 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   }
 
   // ---- 变更预览（写入前强制） ----
+  /**
+   * editor 的配置写权限只开放 columns（栏目中文名 / 自动列表开关）。
+   * 前端虽然隐藏了站点配置页，但 API 必须自己兜底：把 columns 摘掉后，
+   * 其余配置必须与磁盘完全一致，否则 403。
+   */
+  function editorConfigOutOfScope(req: FastifyRequest, submitted: StudioConfig): boolean {
+    if (req.authUser?.role !== 'editor') return false
+    const disk = readStudioConfig(ctx.detect.info.vitepressDir).config
+    const withoutColumns = (config: StudioConfig): StudioConfig => {
+      const copy = { ...config } as Record<string, unknown>
+      delete copy.columns
+      return copy as StudioConfig
+    }
+    return stableStringify(withoutColumns(submitted)) !== stableStringify(withoutColumns(disk))
+  }
+
   app.post('/api/config/preview', async (req, reply) => {
     const body = req.body as ConfigPreviewRequest
     if (!isValidConfig(body?.config)) return reply.code(400).send({ error: '无效的配置结构' })
+    if (editorConfigOutOfScope(req, body.config)) {
+      return reply.code(403).send({ error: '编辑账号只能保存栏目相关配置；站点配置请让管理员修改' })
+    }
     const disk = readStudioConfig(ctx.detect.info.vitepressDir)
     const conflict = Boolean(body.baseHash && body.baseHash !== disk.hash)
     const diff = previewConfigDiff(ctx.detect.info.vitepressDir, body.config)
@@ -319,16 +412,24 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   app.post('/api/config/apply', async (req, reply) => {
     const body = req.body as ConfigApplyRequest
     if (!isValidConfig(body?.config)) return reply.code(400).send({ error: '无效的配置结构' })
+    if (editorConfigOutOfScope(req, body.config)) {
+      return reply.code(403).send({ error: '编辑账号只能保存栏目相关配置；站点配置请让管理员修改' })
+    }
+    const editor = req.authUser?.role === 'editor'
 
     const disk = readStudioConfig(ctx.detect.info.vitepressDir)
-    if (body.baseHash && body.baseHash !== disk.hash && !body.force) {
+    // editor 不允许 force 覆盖：冲突时先刷新，避免把管理员刚改的配置冲掉
+    if (body.baseHash && body.baseHash !== disk.hash && (!body.force || editor)) {
       return reply.code(409).send({ error: '配置已被外部修改（IDE 或其他进程），请刷新对比后重试', conflict: true })
     }
 
     const filesToBackup: string[] = []
     if (disk.exists) filesToBackup.push(studioConfigPath(ctx.detect.info.vitepressDir))
-    // 托管模式下包装文件已遮蔽配置，无需也不应再注入 config.mts
-    const injecting = Boolean(body.inject && body.injectedContent && ctx.detect.configAbsPath) && currentMode() !== 'managed'
+    // 托管模式下包装文件已遮蔽配置，无需也不应再注入 config.mts；editor 永远不允许注入
+    const injecting =
+      !editor &&
+      Boolean(body.inject && body.injectedContent && ctx.detect.configAbsPath) &&
+      currentMode() !== 'managed'
     if (injecting && ctx.detect.configAbsPath) filesToBackup.push(ctx.detect.configAbsPath)
 
     if (injecting && body.injectedContent && !body.injectedContent.includes('studio.config.json')) {
@@ -1583,7 +1684,9 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
-      Connection: 'keep-alive'
+      Connection: 'keep-alive',
+      // Nginx 反代默认会缓冲 SSE；显式关闭（Caddy 侧另有 flush_interval -1）
+      'X-Accel-Buffering': 'no'
     })
     reply.raw.write(': connected\n\n')
     ctx.sync.addClient(reply)
@@ -1591,10 +1694,12 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     return reply
   })
 
-  // 退出时清理子进程与监听
+  // 退出时清理子进程、监听与数据库
   app.addHook('onClose', async () => {
+    if (cleanupTimer) clearInterval(cleanupTimer)
     await Promise.all([ctx.preview.stop(), ctx.build.stop()])
     await ctx.sync.stop()
+    db?.close()
   })
 
   return app
@@ -1603,7 +1708,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 export async function startServer(opts: ServerOptions): Promise<{ app: FastifyInstance; url: string }> {
   const app = await createServer(opts)
   await app.listen({ port: opts.port, host: opts.host })
-  const url = `http://127.0.0.1:${opts.port}`
+  const url = opts.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${opts.port}`
   return { app, url }
 }
 

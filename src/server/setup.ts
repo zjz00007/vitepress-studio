@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { spawnSafe } from './shell.js'
+import { childEnv, spawnSafe } from './shell.js'
 import type {
   PackageManagerInfo,
   SetupEnvResponse,
@@ -138,7 +138,7 @@ export class SetupRunner {
         child = spawnSafe(cmd, args, {
           cwd: this.root,
           windowsHide: true,
-          env: { ...process.env }
+          env: childEnv()
         })
       } catch (e) {
         this.pushLog(`命令启动失败: ${(e as Error).message}`)

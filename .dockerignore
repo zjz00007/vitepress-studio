@@ -1,0 +1,16 @@
+node_modules
+dist
+.git
+.gitignore
+data
+site
+*.log
+*.zip
+*.db
+*.db-wal
+*.db-shm
+.env
+test-cookies.txt
+editor-cookies.txt
+.vitepress-test-data
+.vitepress-local-test-data

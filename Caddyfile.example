@@ -1,0 +1,32 @@
+# 把两个域名换成你自己的，然后放到 /etc/caddy/Caddyfile
+# 前提：docker-compose.yml 已把 4839 / 5388 绑到 127.0.0.1
+
+{
+	email you@example.com
+}
+
+studio.example.com {
+	encode zstd gzip
+
+	# Studio 自己会做 Host / Origin / CSRF 校验；Caddy 只负责 TLS 与 SSE 不缓冲
+	reverse_proxy 127.0.0.1:4839 {
+		flush_interval -1
+	}
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+}
+
+# 预览站点：用 Studio 的 /api/auth/verify 做 forward_auth。
+# 必须在 .env 里把 preview.example.com 加进 VP_STUDIO_ALLOWED_HOSTS，
+# 否则 Studio 会以「非法 Host」拒绝验证请求。
+preview.example.com {
+	forward_auth 127.0.0.1:4839 {
+		uri /api/auth/verify
+		copy_headers X-Studio-User X-Studio-Role
+	}
+
+	reverse_proxy 127.0.0.1:5388
+}

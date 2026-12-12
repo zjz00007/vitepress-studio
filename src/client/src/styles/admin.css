@@ -117,6 +117,56 @@
   border-radius: 50%;
   background: var(--primary);
 }
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 10px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+.user-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  background: rgba(24, 160, 88, 0.12);
+  flex-shrink: 0;
+}
+.user-meta {
+  display: inline-flex;
+  flex-direction: column;
+  line-height: 1.15;
+  max-width: 110px;
+}
+.user-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.user-role {
+  font-size: 10px;
+  color: var(--text3);
+}
+.user-chip .link {
+  font-size: 11px;
+}
+.boot-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg, #f6f7f9);
+}
 .app-body {
   flex: 1;
   display: flex;
@@ -144,6 +194,7 @@
 }
 .sidebar.collapsed .menu-label,
 .sidebar.collapsed .menu-group,
+.sidebar.collapsed .menu-lock,
 .sidebar.collapsed .badge {
   display: none;
 }
@@ -189,6 +240,15 @@
 .menu-item .icon {
   width: 17px;
   height: 17px;
+}
+/* 本地模式下服务端专属功能的锁标记 */
+.menu-item .menu-lock {
+  width: 13px;
+  height: 13px;
+  margin-left: auto;
+  color: var(--text4);
+  opacity: 0.75;
+  flex-shrink: 0;
 }
 .badge {
   margin-left: auto;

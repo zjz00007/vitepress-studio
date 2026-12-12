@@ -75,7 +75,7 @@ export async function diagnoseProject(
   }
 
   // 3. robots.txt：存在性 + Sitemap 地址是否和站点网址一致
-  //    构建增强里启用 robots.txt 时会在构建结束生成 dist/robots.txt，源文件缺失不算问题
+  //    构建增强里启用 robots.txt 时产物以 Studio 规则为准：源文件缺失不算问题，已存在也只提示一句不参与构建
   const robotsRel = 'public/robots.txt'
   const robotsAbs = path.join(srcDirAbs, 'public', 'robots.txt')
   const robotsFeature = config.features?.robots?.enabled === true
@@ -89,6 +89,15 @@ export async function diagnoseProject(
         fixable: false
       })
     }
+  } else if (robotsFeature) {
+    // 开关打开后构建产物以 Studio 规则为准，public/robots.txt 不会进入 dist/robots.txt
+    items.push({
+      severity: 'info',
+      kind: 'robots',
+      file: robotsRel,
+      message: '已启用「功能扩展 → robots.txt」：构建产物以 Studio 规则为准，此文件不会进入 dist/robots.txt（源文件不受影响）',
+      fixable: false
+    })
   } else {
     try {
       const robots = await fs.promises.readFile(robotsAbs, 'utf-8')

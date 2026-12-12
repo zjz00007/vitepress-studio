@@ -60,8 +60,11 @@ ok('运行时包含 robots 写入函数与默认模板（与 shared 同源）', 
   assert.ok(wrapper.includes('function __writeRobots'))
   assert.ok(wrapper.includes(JSON.stringify(DEFAULT_ROBOTS_CONTENT)))
 })
-ok('public/robots.txt 优先：产物已存在时不覆盖', () => {
-  assert.ok(wrapper.includes("if (existsSync(target)) return"))
+ok('开关打开即覆盖：不再因 public/robots.txt 占位而让位', () => {
+  assert.ok(
+    !wrapper.includes('if (existsSync(target)) return'),
+    '运行时不应再按产物存在性让位（打开开关 = 用 Studio 规则覆盖）'
+  )
 })
 ok('llms 与 robots 共用 buildEnd，Studio 先写、用户钩子后跑', () => {
   const buildEnd = wrapper.slice(wrapper.indexOf('var robotsOn'), wrapper.indexOf('return out', wrapper.indexOf('var robotsOn')))

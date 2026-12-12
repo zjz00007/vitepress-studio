@@ -12,12 +12,26 @@ import {
 } from 'naive-ui'
 import ProjectView from './views/ProjectView.vue'
 import SetupWizardView from './views/SetupWizardView.vue'
-import { discardChanges, loadAll, markDirty, onSaved, refreshProject, useStudio, cleanConfig, registerConfigActions } from './store'
-import { api, ApiError } from './api'
+import LoginView from './views/LoginView.vue'
+import {
+  discardChanges,
+  handleUnauthorized,
+  initAuth,
+  loadAll,
+  logout,
+  markDirty,
+  onSaved,
+  refreshProject,
+  useStudio,
+  cleanConfig,
+  registerConfigActions
+} from './store'
+import { api, ApiError, setUnauthorizedHandler } from './api'
 import { reportSmoke } from './lib/smoke'
 import type { DiffEntry } from '../../shared/types'
 import { collectUnavailableFeatures } from '../../shared/features'
 import type { FeatureContext } from '../../shared/features'
+import { canSeeMenu } from '../../shared/auth'
 
 // 菜单视图按需加载：首屏只加载概览页，其余视图进入时再下载对应 chunk。
 const SiteConfigView = defineAsyncComponent(() => import('./views/SiteConfigView.vue'))
@@ -32,7 +46,10 @@ const PostEditorView = defineAsyncComponent(() => import('./views/PostEditorView
 const ThemeView = defineAsyncComponent(() => import('./views/ThemeView.vue'))
 const FeaturesView = defineAsyncComponent(() => import('./views/FeaturesView.vue'))
 const BuildView = defineAsyncComponent(() => import('./views/BuildView.vue'))
+const UsersView = defineAsyncComponent(() => import('./views/UsersView.vue'))
+const AuditView = defineAsyncComponent(() => import('./views/AuditView.vue'))
 const DiffPreviewModal = defineAsyncComponent(() => import('./components/DiffPreviewModal.vue'))
+const ChangePasswordModal = defineAsyncComponent(() => import('./components/ChangePasswordModal.vue'))
 
 const studio = useStudio()
 // App 自身不在 Provider 包裹范围内，使用独立离散 API
@@ -75,6 +92,9 @@ const icons: Record<string, string> = {
   database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
   activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
   eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  audit: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  lock: '<rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   chevron: '<polyline points="15 18 9 12 15 6"/>'
 }
 
@@ -83,6 +103,8 @@ interface MenuItem {
   label: string
   icon: string
   badge?: number
+  /** 当前模式下不可用（本地模式的服务端专属功能），只做视觉提示，仍可点开看说明 */
+  locked?: boolean
 }
 interface MenuGroup {
   label: string
@@ -117,6 +139,13 @@ const menuGroups: MenuGroup[] = [
       { key: 'backup', label: '备份管理', icon: icons.database },
       { key: 'diagnostics', label: '项目诊断', icon: icons.activity }
     ]
+  },
+  {
+    label: '系统',
+    items: [
+      { key: 'users', label: '账号管理', icon: icons.users },
+      { key: 'audit', label: '审计管理', icon: icons.audit }
+    ]
   }
 ]
 
@@ -133,7 +162,9 @@ const viewMap: Record<string, Component> = {
   build: BuildView,
   deploy: DeployView,
   backup: BackupView,
-  diagnostics: DiagnosticsView
+  diagnostics: DiagnosticsView,
+  users: UsersView,
+  audit: AuditView
 }
 
 const viewMeta: Record<string, { title: string; desc: string }> = {
@@ -149,12 +180,48 @@ const viewMeta: Record<string, { title: string; desc: string }> = {
   deploy: { title: '部署配置', desc: '生成部署配置与 FTP 发布指引' },
   backup: { title: '备份管理', desc: '写入前自动备份，支持一键回滚' },
   diagnostics: { title: '项目诊断', desc: '扫描失效链接与配置问题' },
+  users: { title: '账号管理', desc: '管理后台账号、角色与登录权限' },
+  audit: { title: '审计管理', desc: '查看登录、账号变更与关键操作记录' },
   'post-editor': { title: '编辑文章', desc: '' }
 }
 
 const activeView = computed(() => viewMap[studio.activeMenu])
 const activeMeta = computed(() => viewMeta[studio.activeMenu])
 const siteTitle = computed(() => String(studio.config.title ?? '') || '未命名站点')
+
+// ---------- 账号 / 菜单权限 ----------
+const menuRole = computed(() => studio.authUser?.role ?? 'admin')
+/** 只在服务端模式（账号体系）下存在的功能 */
+const SERVER_ONLY_MENU = new Set(['users', 'audit'])
+const visibleMenuGroups = computed(() =>
+  menuGroups
+    .map((group) => ({
+      ...group,
+      items: group.items
+        .filter((item) => canSeeMenu(menuRole.value, item.key))
+        .map((item) => ({
+          ...item,
+          // 本地模式没有账号体系：加锁标记，点开是说明页而不是「接口未找到」报错
+          locked: !studio.authEnabled && SERVER_ONLY_MENU.has(item.key)
+        }))
+    }))
+    .filter((group) => group.items.length > 0)
+)
+const roleLabel = computed(() => (menuRole.value === 'admin' ? '管理员' : '编辑'))
+const userInitial = computed(() => {
+  const name = studio.authUser?.displayName || studio.authUser?.username || ''
+  return name.slice(0, 1).toUpperCase()
+})
+const passwordShow = ref(false)
+
+async function doLogout(): Promise<void> {
+  try {
+    await logout()
+    message.success('已退出登录')
+  } catch (e) {
+    message.error((e as Error).message)
+  }
+}
 
 // ---------- 顶栏「预览站点」：启动 dev 服务并在新标签页打开 ----------
 const previewLoading = ref(false)
@@ -287,7 +354,8 @@ async function openSaveFlow(): Promise<void> {
     saveFlow.value.injectReason = null
     saveFlow.value.managedTarget = null
     saveFlow.value.managedRevertContent = null
-    if (studio.attachMode === 'none' && studio.project?.configRelPath) {
+    // 首次接入 / 注入属于站点配置权限，editor 不参与；editor 只保存栏目配置
+    if (menuRole.value === 'admin' && studio.attachMode === 'none' && studio.project?.configRelPath) {
       if (studio.canManage) {
         try {
           const mp = await api.managedPreview()
@@ -370,6 +438,12 @@ async function confirmSave(attach: AttachChoice): Promise<void> {
 }
 
 function forceOverwrite(): void {
+  if (menuRole.value !== 'admin') {
+    message.warning('编辑账号不能强制覆盖站点配置，已重新加载磁盘配置')
+    saveFlow.value.visible = false
+    void loadAll()
+    return
+  }
   dialog.warning({
     title: '强制覆盖？',
     content: 'studio.config.json 在磁盘上已被外部修改（可能在 IDE 中手动改过）。强制覆盖将丢失外部改动，且可在「备份管理」中回滚。是否继续？',
@@ -391,11 +465,17 @@ function discard(): void {
 
 onMounted(() => {
   registerConfigActions({ save: () => void openSaveFlow(), discard })
-  void loadAll()
+  setUnauthorizedHandler(handleUnauthorized)
+  void initAuth().then(() => {
+    // 服务端模式未登录：停在登录页，不请求业务接口（避免一串 401）
+    if (studio.authEnabled && !studio.authUser) return
+    return loadAll()
+  })
 })
 
 onBeforeUnmount(() => {
   registerConfigActions(null)
+  setUnauthorizedHandler(null)
 })
 
 // ---------- 侧栏折叠（贴侧栏右缘圆形按钮，NLayoutSider trigger 风格） ----------
@@ -411,6 +491,7 @@ onMounted(() => narrowQuery?.addEventListener('change', onNarrowChange))
 onBeforeUnmount(() => narrowQuery?.removeEventListener('change', onNarrowChange))
 
 function goMenu(key: string): void {
+  if (!canSeeMenu(menuRole.value, key)) return
   studio.activeMenu = key
 }
 </script>
@@ -419,13 +500,23 @@ function goMenu(key: string): void {
   <NConfigProvider :locale="zhCN" :date-locale="dateZhCN" :theme-overrides="themeOverrides">
     <!-- 未识别到项目：全屏初始化向导，不渲染管理外壳 -->
     <SetupWizardView v-if="studio.loaded && studio.setupRequired && !studio.error" />
+    <!-- 启动探测中：先不渲染外壳，避免服务端模式闪一下后台 -->
+    <div v-else-if="!studio.authChecked" class="boot-screen">
+      <NSpin size="large" />
+    </div>
+    <!-- 服务端模式未登录：全屏登录页 -->
+    <LoginView v-else-if="studio.authEnabled && !studio.authUser" />
     <div v-else class="app-shell">
       <!-- ===================== 顶栏 ===================== -->
       <header class="topbar">
         <div class="logo">V</div>
         <div class="brand">VitePress Studio</div>
         <div class="divider" />
-        <button class="site-name" :title="`当前站点：${siteTitle}，点击进入站点配置`" @click="goMenu('site')">
+        <button
+          class="site-name"
+          :title="menuRole === 'admin' ? `当前站点：${siteTitle}，点击进入站点配置` : `当前站点：${siteTitle}`"
+          @click="goMenu('site')"
+        >
           {{ siteTitle }}
         </button>
         <div class="spacer" />
@@ -434,12 +525,21 @@ function goMenu(key: string): void {
           <svg class="icon" viewBox="0 0 24 24" style="width: 15px; height: 15px; margin-right: 4px" v-html="icons.eye" />
           预览站点
         </NButton>
+        <span v-if="studio.authUser" class="user-chip">
+          <span class="user-avatar">{{ userInitial }}</span>
+          <span class="user-meta">
+            <span class="user-name">{{ studio.authUser.displayName }}</span>
+            <span class="user-role">{{ roleLabel }}</span>
+          </span>
+          <button type="button" class="link" @click="passwordShow = true">改密</button>
+          <button type="button" class="link danger" @click="doLogout">退出</button>
+        </span>
       </header>
 
       <div class="app-body" :class="{ collapsed }">
         <!-- ===================== 侧栏 ===================== -->
         <aside class="sidebar" :class="{ collapsed }">
-          <template v-for="group in menuGroups" :key="group.label">
+          <template v-for="group in visibleMenuGroups" :key="group.label">
             <div class="menu-group">{{ group.label }}</div>
             <button
               v-for="item in group.items"
@@ -448,11 +548,26 @@ function goMenu(key: string): void {
               class="menu-item"
               :class="{ active: studio.activeMenu === item.key }"
               :aria-current="studio.activeMenu === item.key ? 'page' : undefined"
-              :title="collapsed ? item.label : undefined"
+              :title="
+                item.locked
+                  ? collapsed
+                    ? `${item.label} · 需服务端部署`
+                    : '需服务端部署后使用'
+                  : collapsed
+                    ? item.label
+                    : undefined
+              "
               @click="goMenu(item.key)"
             >
               <svg class="icon" viewBox="0 0 24 24" v-html="item.icon" />
               <span class="menu-label">{{ item.label }}</span>
+              <svg
+                v-if="item.locked"
+                class="icon menu-lock"
+                viewBox="0 0 24 24"
+                aria-label="需服务端部署"
+                v-html="icons.lock"
+              />
               <span v-if="item.badge" class="badge">{{ item.badge }}</span>
             </button>
           </template>
@@ -492,6 +607,8 @@ function goMenu(key: string): void {
         </main>
       </div>
     </div>
+
+    <ChangePasswordModal v-if="studio.authUser" v-model:show="passwordShow" />
 
     <DiffPreviewModal
       v-model:show="saveFlow.visible"

@@ -60,6 +60,17 @@ import type {
   SetupStatusResponse,
   SetupRecheckResponse
 } from '../../shared/types'
+import type {
+  AuditEntry,
+  AuthUser,
+  ChangePasswordRequest,
+  CreateUserRequest,
+  LoginRequest,
+  LoginResponse,
+  MeResponse,
+  ResetUserPasswordRequest,
+  UpdateUserRequest
+} from '../../shared/auth'
 
 export class ApiError extends Error {
   constructor(
@@ -71,15 +82,39 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null
+
+/** 全局 401 回调：App.vue 注册后，任何接口掉登录都会回到登录页 */
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn
+}
+
+function jsonHeaders(init?: RequestInit): Headers {
+  const headers = new Headers(init?.headers)
+  headers.set('Content-Type', 'application/json')
+  // 服务端模式的 CSRF 防线：跨站表单无法自定义该头
+  headers.set('X-Requested-With', 'vp-studio')
+  return headers
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...init
+    ...init,
+    headers: jsonHeaders(init),
+    credentials: 'same-origin'
   })
   let data: unknown = null
   try {
     data = await res.json()
   } catch { /* 空响应 */ }
+  // 登录失败 / 启动探测的 401 由调用方处理，不触发全局「会话过期」回跳
+  if (
+    res.status === 401 &&
+    !url.startsWith('/api/auth/login') &&
+    url !== '/api/auth/me'
+  ) {
+    unauthorizedHandler?.()
+  }
   if (!res.ok) {
     const msg =
       typeof data === 'object' && data !== null && 'error' in (data as Record<string, unknown>)
@@ -123,9 +158,11 @@ function saveBlob(blob: Blob, filename: string): void {
 async function downloadZip(): Promise<{ name: string; bytes: number; zipPath: string }> {
   const res = await fetch('/api/build/zip', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
+    headers: jsonHeaders(),
+    body: JSON.stringify({}),
+    credentials: 'same-origin'
   })
+  if (res.status === 401) unauthorizedHandler?.()
   if (!res.ok) {
     let msg = `请求失败 (${res.status})`
     try {
@@ -142,6 +179,30 @@ async function downloadZip(): Promise<{ name: string; bytes: number; zipPath: st
 }
 
 export const api = {
+  // ---- 认证 / 账号 ----
+  login: (body: LoginRequest) =>
+    request<LoginResponse>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+  logout: () => request<null>('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) }),
+  me: () => request<MeResponse>('/api/auth/me'),
+  changePassword: (body: ChangePasswordRequest) =>
+    request<{ ok: boolean }>('/api/auth/password', { method: 'POST', body: JSON.stringify(body) }),
+  listUsers: () => request<{ users: AuthUser[] }>('/api/users'),
+  createUser: (body: CreateUserRequest) =>
+    request<{ user: AuthUser }>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateUser: (id: string, body: UpdateUserRequest) =>
+    request<{ user: AuthUser }>(`/api/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body)
+    }),
+  resetUserPassword: (id: string, body: ResetUserPasswordRequest) =>
+    request<{ ok: boolean }>(`/api/users/${encodeURIComponent(id)}/password`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  deleteUser: (id: string) =>
+    request<null>(`/api/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listAudit: (limit = 200) => request<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`),
+
   getProject: () =>
     request<{ info: ProjectInfo; studioConfigExists: boolean; setupRequired?: boolean }>('/api/project'),
   getConfig: () => request<ConfigResponse & { exists: boolean }>('/api/config'),

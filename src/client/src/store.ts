@@ -1,11 +1,18 @@
 import { reactive } from 'vue'
-import { api } from './api'
+import { api, ApiError } from './api'
 import type { FileNode, PageNode, ProjectInfo, StudioAttachMode, StudioConfig } from '../../shared/types'
+import type { AuthUser } from '../../shared/auth'
 
 interface StudioState {
   loaded: boolean
   loading: boolean
   error: string | null
+  /** 服务端模式：是否启用账号认证（本地模式为 false，行为完全不变） */
+  authEnabled: boolean
+  /** 启动时是否已完成一次 /api/auth/me 探测 */
+  authChecked: boolean
+  authUser: AuthUser | null
+  authError: string | null
   project: ProjectInfo | null
   studioConfigExists: boolean
   config: StudioConfig
@@ -37,6 +44,10 @@ const state = reactive<StudioState>({
   loaded: false,
   loading: false,
   error: null,
+  authEnabled: false,
+  authChecked: false,
+  authUser: null,
+  authError: null,
   project: null,
   studioConfigExists: false,
   config: {},
@@ -108,6 +119,78 @@ export function openPostEditor(relPath: string): void {
 export function closePostEditor(): void {
   state.editingPath = null
   state.activeMenu = 'content'
+}
+
+// ---------- 认证（服务端模式） ----------
+
+/**
+ * 启动探测：/api/auth/me
+ * - 200：服务端模式，已登录
+ * - 401：服务端模式，未登录
+ * - 404：本地模式（auth 路由未注册），保持零变化
+ */
+export async function initAuth(): Promise<void> {
+  state.authError = null
+  try {
+    const me = await api.me()
+    state.authEnabled = true
+    state.authUser = me.user
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      state.authEnabled = true
+      state.authUser = null
+    } else if (e instanceof ApiError && e.status === 404) {
+      state.authEnabled = false
+      state.authUser = null
+    } else {
+      state.authEnabled = true
+      state.authUser = null
+      state.authError = (e as Error).message
+    }
+  } finally {
+    state.authChecked = true
+  }
+}
+
+export async function login(username: string, password: string): Promise<void> {
+  state.authError = null
+  const res = await api.login({ username, password })
+  state.authEnabled = true
+  state.authUser = res.user
+  state.loaded = false
+  await loadAll()
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await api.logout()
+  } finally {
+    state.authUser = null
+    state.authError = null
+    state.loaded = false
+    state.loading = false
+    state.error = null
+    state.project = null
+    state.pages = []
+    state.files = []
+    state.editingPath = null
+    state.contentDirFilter = null
+    state.activeMenu = 'project'
+  }
+}
+
+/** 任何接口返回 401 时回到登录页（由 api.ts 的全局回调触发） */
+export function handleUnauthorized(): void {
+  if (!state.authEnabled) return
+  state.authUser = null
+  state.loaded = false
+  state.loading = false
+  state.error = null
+  state.authError = '登录已过期，请重新登录'
+  // 避免重新登录成另一个角色后仍停留在上一个账号有权限、当前账号无权限的页面
+  state.activeMenu = 'project'
+  state.editingPath = null
+  state.contentDirFilter = null
 }
 
 /** 加载项目信息 + 当前配置 + 页面树 */

@@ -1,0 +1,34 @@
+services:
+  studio:
+    build:
+      context: .
+    image: vitepress-studio:local
+    container_name: vitepress-studio
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      VP_STUDIO_PUBLIC_URL: ${VP_STUDIO_PUBLIC_URL:?请在 .env 设置 VP_STUDIO_PUBLIC_URL}
+      VP_STUDIO_PREVIEW_PUBLIC_URL: ${VP_STUDIO_PREVIEW_PUBLIC_URL:-}
+      VP_STUDIO_ADMIN_USER: ${VP_STUDIO_ADMIN_USER:-admin}
+      VP_STUDIO_ADMIN_PASSWORD: ${VP_STUDIO_ADMIN_PASSWORD:-}
+      VP_STUDIO_ALLOWED_HOSTS: ${VP_STUDIO_ALLOWED_HOSTS:-}
+      VP_STUDIO_LOG_LEVEL: ${VP_STUDIO_LOG_LEVEL:-info}
+    ports:
+      # 只绑定本机，公网 80/443 由 Caddy / Nginx 反代
+      - "127.0.0.1:4839:4839"
+      - "127.0.0.1:5388:5388"
+    volumes:
+      # site 放 VitePress 项目；data 放 studio.db / 备份 / 锁
+      - ./site:/site
+      - ./data:/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4839/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

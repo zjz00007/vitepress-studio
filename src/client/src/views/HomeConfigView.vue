@@ -611,7 +611,7 @@ function clearHeroImage(): void {
         <i class="state-dot" />{{ activeDirty ? '有未保存的修改' : '已保存' }}
       </span>
       <div class="spacer" />
-      <NButton v-if="activeDirty" size="small" quaternary @click="discard">放弃修改</NButton>
+      <NButton v-if="activeDirty" quaternary @click="discard">放弃修改</NButton>
       <NButton type="primary" :loading="saving" @click="save">保存</NButton>
     </div>
 
