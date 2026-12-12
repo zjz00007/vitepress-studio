@@ -19,6 +19,10 @@ test-cookies.txt
 editor-cookies.txt
 ed.txt
 
+# 内部文档（保留在本地，不进仓库）
+ARCHITECTURE.md
+SERVER-MODE-PLAN.md
+
 # OS / editor
 .DS_Store
 Thumbs.db
