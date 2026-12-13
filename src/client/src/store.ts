@@ -1,6 +1,13 @@
 import { reactive } from 'vue'
 import { api, ApiError } from './api'
-import type { FileNode, PageNode, ProjectInfo, StudioAttachMode, StudioConfig } from '../../shared/types'
+import type {
+  FileNode,
+  PageNode,
+  ProjectInfo,
+  StudioAttachMode,
+  StudioConfig,
+  VerificationRecord
+} from '../../shared/types'
 import type { AuthUser } from '../../shared/auth'
 
 interface StudioState {
@@ -38,6 +45,13 @@ interface StudioState {
   editingPath: string | null
   /** 配置保存流程进行中（供各表单页的保存按钮显示 loading） */
   saving: boolean
+  /** 最近一次后台验证（保存写盘后的构建） */
+  verification: VerificationRecord | null
+  verificationHistory: VerificationRecord[]
+  /** 构建进程正在跑（手动构建也算） */
+  verificationRunning: boolean
+  /** 去抖窗口内还有待验证的提交 */
+  verificationPending: boolean
 }
 
 const state = reactive<StudioState>({
@@ -64,7 +78,11 @@ const state = reactive<StudioState>({
   activeMenu: 'project',
   contentDirFilter: null,
   editingPath: null,
-  saving: false
+  saving: false,
+  verification: null,
+  verificationHistory: [],
+  verificationRunning: false,
+  verificationPending: false
 })
 
 // ---------- 配置保存动作（由 App.vue 注册，各表单页调用） ----------
@@ -221,6 +239,8 @@ export async function loadAll(): Promise<void> {
     state.files = files.tree
     state.loaded = true
     state.dirty = false
+    // 后台验证状态与首屏无关：异步取，失败不影响进入后台
+    void refreshVerification()
   } catch (e) {
     state.error = (e as Error).message
   } finally {
@@ -234,6 +254,49 @@ export function onSaved(newHash: string, injected?: boolean, mode?: StudioAttach
   state.dirty = false
   if (typeof injected === 'boolean') state.injected = injected
   if (mode) state.attachMode = mode
+}
+
+/**
+ * 后台验证状态：保存接口返回的凭据先写入 store，随后由 SSE / 轮询更新。
+ * 刷新页面、断线重连、服务重启后都从 /api/verify/status 恢复，不依赖一次性事件。
+ */
+export async function refreshVerification(): Promise<void> {
+  try {
+    const res = await api.verifyStatus()
+    applyVerificationStatus(res.latest, res.history, res.running, res.pending)
+  } catch {
+    /* 验证状态拉取失败不阻塞主流程 */
+  }
+}
+
+/** apply 响应里已经带了最新记录，先立即反映，避免等下一次 SSE 才显示状态 */
+export function applyVerificationRecord(record?: VerificationRecord | null): void {
+  if (!record) return
+  state.verification = record
+  state.verificationHistory = [
+    record,
+    ...state.verificationHistory.filter((it) => it.id !== record.id)
+  ].slice(0, 12)
+  if (record.state === 'queued' || record.state === 'running') {
+    state.verificationRunning = record.state === 'running'
+    state.verificationPending = record.state === 'queued'
+  } else {
+    state.verificationRunning = false
+    state.verificationPending = false
+  }
+}
+
+/** SSE 只负责说「状态变了」，完整结构统一从 /api/verify/status 取 */
+export function applyVerificationStatus(
+  latest: VerificationRecord | null,
+  history: VerificationRecord[],
+  running: boolean,
+  pending: boolean
+): void {
+  state.verification = latest
+  state.verificationHistory = history
+  state.verificationRunning = running
+  state.verificationPending = pending
 }
 
 /** 丢弃本地修改，重新加载磁盘配置 */
@@ -297,7 +360,7 @@ export async function refreshPages(): Promise<PageNode[]> {
 
 // ---------- SSE 双向同步 ----------
 
-type SyncHandler = (type: 'file-changed' | 'config-changed') => void
+type SyncHandler = (type: 'file-changed' | 'config-changed' | 'verify-changed') => void
 const syncHandlers = new Set<SyncHandler>()
 let es: EventSource | null = null
 
@@ -312,7 +375,9 @@ function connectSSE(): void {
   es = new EventSource('/api/events')
   es.onmessage = (ev) => {
     try {
-      const data = JSON.parse(ev.data) as { type: 'file-changed' | 'config-changed' }
+      const data = JSON.parse(ev.data) as {
+        type: 'file-changed' | 'config-changed' | 'verify-changed'
+      }
       for (const h of syncHandlers) h(data.type)
     } catch { /* 忽略格式异常 */ }
   }

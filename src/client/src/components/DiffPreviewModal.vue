@@ -26,7 +26,7 @@ const props = defineProps<{
   managedTarget: string | null
   /** 切换/接入托管时是否同时还原 config.mts 的既有注入 */
   managedRevert: boolean
-  /** 保存进行中（写盘 + 冒烟构建，约 10~30s）：锁住确认按钮，避免重复提交 */
+  /** 保存请求进行中（落盘 + 备份，通常几十到几百毫秒）：锁住确认按钮，避免重复提交 */
   busy?: boolean
 }>()
 

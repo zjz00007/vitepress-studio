@@ -42,6 +42,28 @@ export function scanPages(srcDirAbs: string): PageNode[] {
 }
 
 /** 绝对路径 -> 以 / 分隔的路由形式（无扩展名，index -> ''） */
+/**
+ * 页面树短缓存：页面选择器 / 内容管理 / 启动加载会重复扫同一棵目录。
+ * 1000 篇文档时 scanPages 约 400~800ms，缓存命中直接返回；
+ * SyncWatcher 的文件事件会显式失效，另有 2s TTL 兜底外部改动。
+ */
+const PAGE_TREE_TTL_MS = 2_000
+const pageTreeCache = new Map<string, { expiresAt: number; tree: PageNode[] }>()
+
+export function scanPagesCached(srcDirAbs: string): PageNode[] {
+  const now = Date.now()
+  const hit = pageTreeCache.get(srcDirAbs)
+  if (hit && hit.expiresAt > now) return hit.tree
+  const tree = scanPages(srcDirAbs)
+  pageTreeCache.set(srcDirAbs, { expiresAt: now + PAGE_TREE_TTL_MS, tree })
+  return tree
+}
+
+export function invalidatePagesCache(srcDirAbs?: string): void {
+  if (srcDirAbs) pageTreeCache.delete(srcDirAbs)
+  else pageTreeCache.clear()
+}
+
 export function toRoute(srcDirAbs: string, fileAbs: string): string {
   const rel = path.relative(srcDirAbs, fileAbs).replace(/\\/g, '/')
   const noExt = rel.replace(/\.(md|markdown)$/i, '')

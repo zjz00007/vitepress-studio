@@ -58,7 +58,8 @@ import type {
   SetupEnvResponse,
   SetupOptions,
   SetupStatusResponse,
-  SetupRecheckResponse
+  SetupRecheckResponse,
+  VerifyStatusResponse
 } from '../../shared/types'
 import type {
   AuditEntry,
@@ -263,6 +264,9 @@ export const api = {
   buildStart: () => request<BuildStatusResponse>('/api/build/start', { method: 'POST', body: JSON.stringify({}) }),
   buildStatus: () => request<BuildStatusResponse>('/api/build/status'),
   buildZip: downloadZip,
+  // ---- 后台验证（配置写盘后的异步构建） ----
+  verifyStatus: () => request<VerifyStatusResponse>('/api/verify/status'),
+  verifyRetry: () => request<VerifyStatusResponse>('/api/verify/retry', { method: 'POST', body: JSON.stringify({}) }),
   diagnosticsScan: () => request<DiagnosticReport>('/api/diagnostics/scan', { method: 'POST', body: JSON.stringify({}) }),
   diagnosticsFix: (items: DiagnosticItem[]) =>
     request<DiagnosticsFixResponse>('/api/diagnostics/fix', { method: 'POST', body: JSON.stringify({ items }) }),

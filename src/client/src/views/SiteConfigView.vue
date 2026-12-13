@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NForm, NFormItem, NGi, NGrid, NInput, NInputNumber, NSelect, NSwitch, createDiscreteApi } from 'naive-ui'
 import { themeConfig, markDirty, useStudio } from '../store'
 import { api } from '../api'
@@ -216,11 +216,39 @@ const langOptions = [
   { label: '英文（English）', value: 'en' }
 ]
 
-const socialIconOptions = [
-  'github', 'gitlab', 'bitbucket', 'twitter', 'x', 'linkedin', 'youtube',
-  'facebook', 'instagram', 'discord', 'slack', 'reddit', 'mastodon', 'zhifubao', 'alipay'
-].map((v) => ({ label: v, value: v }))
-socialIconOptions.push({ label: '自定义 SVG', value: '__custom' })
+/**
+ * 社交图标只收录 @iconify-json/simple-icons 里存在的名字：
+ * VitePress 构建时会把它们内联进 dist/vp-icons.css，运行时不会请求 api.iconify.design。
+ * 名单外的名字（旧配置 / 迁移来的）会补一个「未收录」选项，避免下拉显示空白；
+ * 想用名单外图标请选「自定义 SVG」，SVG 直接写进配置，永远不联网。
+ */
+const SOCIAL_ICON_CHOICES = [
+  { label: 'GitHub', value: 'github' },
+  { label: 'GitLab', value: 'gitlab' },
+  { label: 'Bitbucket', value: 'bitbucket' },
+  { label: 'X（Twitter）', value: 'x' },
+  { label: 'Twitter', value: 'twitter' },
+  { label: 'Facebook', value: 'facebook' },
+  { label: 'Instagram', value: 'instagram' },
+  { label: 'LinkedIn', value: 'linkedin' },
+  { label: 'YouTube', value: 'youtube' },
+  { label: 'Discord', value: 'discord' },
+  { label: 'Slack', value: 'slack' },
+  { label: 'Reddit', value: 'reddit' },
+  { label: 'Mastodon', value: 'mastodon' },
+  { label: 'Telegram', value: 'telegram' },
+  { label: 'WhatsApp', value: 'whatsapp' },
+  { label: 'Bluesky', value: 'bluesky' },
+  { label: 'Threads', value: 'threads' },
+  { label: 'TikTok', value: 'tiktok' },
+  { label: '哔哩哔哩', value: 'bilibili' },
+  { label: '新浪微博', value: 'sinaweibo' },
+  { label: '微信', value: 'wechat' },
+  { label: 'QQ', value: 'qq' },
+  { label: '小红书', value: 'xiaohongshu' },
+  { label: '支付宝', value: 'alipay' }
+]
+const CUSTOM_SOCIAL_ICON = { label: '自定义 SVG', value: '__custom' }
 
 function socialIconName(link: SocialLink): string {
   return typeof link.icon === 'string' ? link.icon : '__custom'
@@ -298,6 +326,27 @@ function loadSocialDraft(): void {
   socialDraft.value = list.length ? list.map((l) => ({ ...l })) : [{ icon: 'github', link: '' }]
 }
 loadSocialDraft()
+
+/**
+ * 下拉选项 = 内置名单 + 「当前配置里出现但名单没有的名字」+ 自定义 SVG。
+ * 旧配置（如曾选过 zhifubao）不会因为下拉里没这个值而显示空白，
+ * 用户能明确看到「未收录，可能不显示」并改选。
+ */
+const socialIconOptions = computed(() => {
+  const known = new Set(SOCIAL_ICON_CHOICES.map((o) => o.value))
+  const unknown = [
+    ...new Set(
+      socialDraft.value
+        .map((l) => (typeof l.icon === 'string' ? l.icon : ''))
+        .filter((name) => name && name !== '__custom' && !known.has(name))
+    )
+  ]
+  return [
+    ...SOCIAL_ICON_CHOICES,
+    ...unknown.map((name) => ({ label: `${name}（未收录，可能不显示）`, value: name })),
+    CUSTOM_SOCIAL_ICON
+  ]
+})
 
 function isBlankSocial(l: SocialLink): boolean {
   const hasSvg = typeof l.icon === 'object' && !!l.icon.svg.trim()
@@ -884,6 +933,9 @@ onBeforeUnmount(() => {
       </div>
       <div class="social-link-add">
         <NButton size="small" dashed @click="addSocialLink">+ 添加链接</NButton>
+      </div>
+      <div class="hint">
+        图标名来自 simple-icons，构建时会内联进 vp-icons.css，运行时不请求外部 CDN；名单外的图标请用「自定义 SVG」（直接写入配置，永不联网）。
       </div>
     </div>
 

@@ -432,6 +432,17 @@ try {
     assert.equal(statsDev.hasIndex, false)
   })
 
+  ok('文章列表收录栏目页 index.md（isColumnPage），排除根目录首页', () => {
+    const posts = content.listPosts()
+    const paths = posts.map((p) => p.relPath)
+    assert.equal(paths.includes('index.md'), false)
+    const guidePage = posts.find((p) => p.relPath === 'tech/guide/index.md')
+    assert.ok(guidePage, JSON.stringify(paths))
+    assert.equal(guidePage!.isColumnPage, true)
+    assert.equal(guidePage!.title, '指南')
+    assert.equal(posts.find((p) => p.relPath === 'tech/guide/a.md')?.isColumnPage, false)
+  })
+
   write('tech/dev/c.md', '---\ntitle: C\ndraft: true\n---\n# C\n')
   content.markPostPathChanged('tech/dev/c.md', 'change')
   const statsDevAfter = content.columnStats().find((c) => c.dir === 'tech/dev')!
@@ -446,6 +457,9 @@ try {
   ok('栏目页删除后 invalidateColumnStats 能刷新 hasIndex', () => {
     assert.equal(statsTechIndex.hasIndex, true)
     assert.equal(statsTechNoIndex.hasIndex, false)
+  })
+  ok('栏目页 index.md 不计入栏目直属文章数', () => {
+    assert.equal(statsTechIndex.articles, 0)
   })
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true })

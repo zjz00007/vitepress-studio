@@ -2,9 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { NAlert, NButton, NModal, createDiscreteApi } from 'naive-ui'
 import { api, ApiError } from '../api'
-import { loadAll, navigate, useStudio } from '../store'
+import { applyVerificationRecord, loadAll, navigate, useStudio } from '../store'
 import { columnOptions } from '../lib/columns'
-import { reportSmoke } from '../lib/smoke'
 import MigrateWizardModal from '../components/MigrateWizardModal.vue'
 import {
   ATTACH_PROMPT_DEFAULT,
@@ -68,7 +67,10 @@ function fmtTime(iso: string | null): string {
 }
 
 onMounted(async () => {
-  void api.listPosts().then((r) => (postCount.value = r.posts.length)).catch(() => {})
+  void api
+    .listPosts()
+    .then((r) => (postCount.value = r.posts.filter((p) => !p.isColumnPage).length))
+    .catch(() => {})
   void api
     .listImages()
     .then((r) => {
@@ -219,11 +221,16 @@ async function confirmShadowApply(): Promise<void> {
       proposed: p.proposed,
       configHash: p.configHash
     })
-    const sr = reportSmoke(res.smoke)
+    applyVerificationRecord(res.verification)
+    const verifying =
+      res.verification?.state === 'queued' || res.verification?.state === 'running'
     message.success(
-      `已接管 ${p.keys.length} 个字段并写入 studio.config.json（备份 ${res.backupId}）` + sr.note
+      `已接管 ${p.keys.length} 个字段并写入 studio.config.json（备份 ${res.backupId}）` +
+        (verifying ? '，后台验证已入队' : '')
     )
-    if (sr.alert) dialog.error(sr.alert)
+    if (res.verification?.warnings?.length) {
+      message.warning(`保存前检查：${res.verification.warnings[0]}`, { duration: 8000 })
+    }
     showShadowModal.value = false
     shadowPreview.value = null
     await loadAll()

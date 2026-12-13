@@ -65,16 +65,16 @@ async function runFix(): Promise<void> {
   confirmFix(
     fixableItems.value,
     '一键修复',
-    `将为 ${fixableItems.value.length} 个缺少标题的页面补全 Frontmatter title，其余问题仅提示。继续？`
+    `将自动处理 ${fixableItems.value.length} 个可修复项（补全缺失标题 / 清理首页误写的文件名标题），其余问题仅提示。继续？`
   )
 }
 
 function fixOne(item: DiagnosticItem): void {
-  confirmFix(
-    [item],
-    '自动修复',
-    `将按一级标题/文件名补全 ${item.file ?? '该页面'} 的 Frontmatter title，修复前自动备份。继续？`
-  )
+  const hint =
+    item.kind === 'home-title'
+      ? `将清除 ${item.file ?? '首页'} 中与文件名相同的 title，让浏览器标题回退到站点名称`
+      : `将按一级标题/文件名补全 ${item.file ?? '该页面'} 的 Frontmatter title`
+  confirmFix([item], '自动修复', `${hint}，修复前自动备份。继续？`)
 }
 
 const severityClass = (s: DiagnosticItem['severity']): string =>

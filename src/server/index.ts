@@ -71,7 +71,8 @@ import { invalidateConfigSnapshot } from './configSnapshot.js'
 import { planAttach } from './attachPlan.js'
 import { SetupRunner } from './setup.js'
 import { seedStudioConfigAfterSetup } from './setupTakeover.js'
-import { scanPages, extractTitle } from './pages.js'
+import { invalidatePagesCache, scanPagesCached, extractTitle } from './pages.js'
+import { invalidatePageCountCache } from './project.js'
 import { FileManager, sha1 } from './files.js'
 import {
   ancestorColumnDirs,
@@ -92,7 +93,8 @@ import { buildColumnSidebar, countNewLinks, createDateResolver, generateSidebar,
 import { findBrokenLinks } from './links.js'
 import { PreviewScheduler } from './preview.js'
 import { SyncWatcher } from './sync.js'
-import { BuildScheduler, runSmokeTest } from './build.js'
+import { BuildScheduler } from './build.js'
+import { VerificationCenter, fastCheckConfig } from './verification.js'
 import { attachmentDisposition, zipDirectory } from './zip.js'
 import { diagnoseProject, fixDiagnostics, type DiagnosticItem } from './diagnostics.js'
 import { buildDeployConfig, applyDeployConfig, type DeployPlatform } from './deploy.js'
@@ -145,6 +147,7 @@ export interface ServerContext {
   preview: PreviewScheduler
   sync: SyncWatcher
   build: BuildScheduler
+  verify: VerificationCenter
 }
 
 // ---------- 服务 ----------
@@ -177,6 +180,24 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 
   function buildContext(detect: DetectResult): ServerContext {
     const files = new FileManager(detect.srcDirAbs)
+    const build = new BuildScheduler(opts.root, detect.info.srcDir)
+    // 未识别到项目时也构造（管理器闲置不用）；stateFile 落在即将成为 .vitepress 的位置，
+    // 但构造阶段只读不写，不会污染空目录。setup/recheck 后会用真实目录重建。
+    const verify = new VerificationCenter({
+      root: opts.root,
+      srcDirAbs: detect.srcDirAbs,
+      vitepressDir: detect.info.vitepressDir || path.join(detect.srcDirAbs, '.vitepress'),
+      build,
+      onChange: (status) => {
+        // SSE 只用于通知「状态变了」，前端收到后拉 /api/verify/status 取完整结构；
+        // 这样刷新页面/断线重连都不会依赖事件里的快照。
+        sync.broadcast('verify-changed', {
+          verification: status.latest,
+          running: status.running,
+          pending: status.pending
+        })
+      }
+    })
     return {
       detect,
       backup: new BackupManager(detect.info.vitepressDir, detect.info.root),
@@ -191,7 +212,8 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
         opts.previewPublicUrl
       ),
       sync,
-      build: new BuildScheduler(opts.root, detect.info.srcDir)
+      build,
+      verify
     }
   }
 
@@ -236,7 +258,13 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   function startSync(): void {
     ctx.sync.start(ctx.detect.srcDirAbs, ctx.detect.info.vitepressDir, [
       studioConfigPath(ctx.detect.info.vitepressDir)
-    ], (filePath, event) => ctx.content.markPostPathChanged(filePath, event))
+    ], (filePath, event) => {
+      ctx.content.markPostPathChanged(filePath, event)
+      ctx.verify.noteContentChanged(filePath)
+      // 页面树 / 页面选择器短缓存：任何文件事件都失效，避免显示已删除/重命名的页面
+      invalidatePagesCache(ctx.detect.srcDirAbs)
+      invalidatePageCountCache(ctx.detect.srcDirAbs)
+    })
   }
   if (ctx.detect.info.isVitePressProject) startSync()
 
@@ -328,6 +356,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const fresh = detectProject(opts.root)
     if (!fresh.info.isVitePressProject) return { ok: false, info: fresh.info }
     // 原地重建上下文：停旧子进程与监听，换新管理器（SyncWatcher 实例复用保留 SSE 客户端）
+    ctx.verify.dispose()
     await Promise.all([ctx.preview.stop(), ctx.build.stop()])
     await ctx.sync.stop()
     ctx = buildContext(fresh)
@@ -407,7 +436,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   })
 
   // ---- 配置写入（含备份；可选同步注入 config.mts） ----
-  // （写盘后调用 runSmokeTest() 做冒烟构建，见 build.ts / ARCHITECTURE 4.1）
+  // 写盘立即返回，构建验证交给 VerificationCenter 后台执行，见 verification.ts / ARCHITECTURE 4.1
 
   app.post('/api/config/apply', async (req, reply) => {
     const body = req.body as ConfigApplyRequest
@@ -443,7 +472,11 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
       fs.writeFileSync(ctx.detect.configAbsPath, body.injectedContent, 'utf-8')
     }
 
+    // 写盘前快速检查：只收集提示，不阻断写入（真正的构建验证在后台）
+    const warnings = fastCheckConfig(body.config, ctx.detect.srcDirAbs)
     writeStudioConfig(ctx.detect.info.vitepressDir, body.config)
+    // studio.config.json 已变：求值快照缓存必须失效，否则迁移向导 30s 内可能拿到旧配置
+    invalidateConfigSnapshot()
     // 托管态下旧包装缺少 features 运行时 → 自动刷新（Studio 自有文件，写前备份）
     if (currentMode() === 'managed' && wrapperNeedsRefresh(ctx.detect.info.vitepressDir)) {
       const wrapper = findWrapper(ctx.detect.info.vitepressDir)
@@ -454,13 +487,25 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     }
     // 主题文件同步（幂等，内容比对后通常零写入；变更自带备份，见 theme.ts）
     const themeResult = syncThemeFiles(ctx.detect.info.vitepressDir, body.config, ctx.backup)
+    // 只写 studio.config.json 不会改变项目形态（页数 / 配置入口 / 主题门控都不变），
+    // 不再跑一遍 detectProject()——大站点上那是一次同步全量 scanPages，白等几百毫秒。
+    // 用落盘后的配置（而不是请求体）算 hash / 构建指纹：写盘会做空 description meta 清理，
+    // 以磁盘为准才能让下一次相同保存稳定命中指纹复用。
+    const written = readStudioConfig(ctx.detect.info.vitepressDir)
     return {
       ok: true,
+      hash: written.hash,
       backupId,
       injected: ctx.detect.configAbsPath ? checkInjected(ctx.detect.configAbsPath) : false,
       mode: currentMode(),
       theme: themeResult,
-      smoke: await runSmokeTest(ctx.build)
+      // 写盘已经成功：立即返回，后台验证通过 SSE 推送结果
+      verification: ctx.verify.commit({
+        config: written.config,
+        reason: 'config',
+        backupId,
+        warnings
+      })
     }
   })
 
@@ -571,19 +616,27 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const filesToBackup = [configAbs]
     if (disk.exists) filesToBackup.push(studioConfigPath(vpDir))
     const backupId = ctx.backup.create(filesToBackup)
+    const warnings = fastCheckConfig(body.proposed, ctx.detect.srcDirAbs)
 
     fs.writeFileSync(configAbs, body.after, 'utf-8')
-    const hash = writeStudioConfig(vpDir, body.proposed)
+    writeStudioConfig(vpDir, body.proposed)
+    invalidateConfigSnapshot()
     ctx.detect = detectProject(opts.root)
+    const written = readStudioConfig(vpDir)
 
     return {
       ok: true,
       backupId,
-      hash,
+      hash: written.hash,
       injected: checkInjected(configAbs),
       mode: currentMode(),
       shadowedKeys: ctx.detect.info.shadowedKeys,
-      smoke: await runSmokeTest(ctx.build)
+      verification: ctx.verify.commit({
+        config: written.config,
+        reason: 'shadow',
+        backupId,
+        warnings
+      })
     }
   })
 
@@ -674,10 +727,9 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const backupId = ctx.backup.create(filesToBackup, undefined, absent)
     if (!backupId) return reply.code(500).send({ error: '创建备份失败，已中止写入' })
 
-    let newHash: string
     try {
       fs.writeFileSync(configAbs, plan.content, 'utf-8')
-      newHash = writeStudioConfig(vpDir, body.proposed)
+      writeStudioConfig(vpDir, body.proposed)
       // 配置源码已变：丢弃求值快照缓存，避免下一次预览拿到旧值（hash 校验本就会挡住，这里显式清理）
       invalidateConfigSnapshot()
 
@@ -693,14 +745,20 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     }
 
     ctx.detect = detectProject(opts.root)
+    const written = readStudioConfig(ctx.detect.info.vitepressDir)
     return {
       ok: true,
       attachMode: plan.mode,
       backupId,
-      hash: newHash,
+      hash: written.hash,
       mode: currentMode(),
       shadowedKeys: ctx.detect.info.shadowedKeys,
-      smoke: await runSmokeTest(ctx.build)
+      verification: ctx.verify.commit({
+        config: written.config,
+        reason: 'migrate',
+        backupId,
+        warnings: fastCheckConfig(written.config, ctx.detect.srcDirAbs)
+      })
     }
   })
 
@@ -795,7 +853,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 
   // ---- 页面树 ----
   app.get('/api/pages', async () => {
-    return { pages: scanPages(ctx.detect.srcDirAbs), srcDir: ctx.detect.info.srcDir }
+    return { pages: scanPagesCached(ctx.detect.srcDirAbs), srcDir: ctx.detect.info.srcDir }
   })
 
   // ---- 备份 ----
@@ -1609,8 +1667,14 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   app.get('/api/preview/status', async () => ctx.preview.status())
 
   // ---- 生产构建 ----
-  app.post('/api/build/start', async () => ctx.build.start())
+  // 手动构建与后台验证共用一个 BuildScheduler：如果当前有未验证的保存，
+  // 这次手动构建会顺带完成验证，避免同时跑两份 vitepress build。
+  app.post('/api/build/start', async () => ctx.verify.startManual())
   app.get('/api/build/status', async () => ctx.build.status())
+
+  // ---- 后台验证状态（保存不再阻塞，前端靠这里 + SSE 恢复结果） ----
+  app.get('/api/verify/status', async () => ctx.verify.status())
+  app.post('/api/verify/retry', async () => ctx.verify.retry())
 
   /**
    * 打包产物并作为**附件下载**（构建进度 / 部署配置两处「下载 zip」共用）。
@@ -1697,6 +1761,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   // 退出时清理子进程、监听与数据库
   app.addHook('onClose', async () => {
     if (cleanupTimer) clearInterval(cleanupTimer)
+    ctx.verify.dispose()
     await Promise.all([ctx.preview.stop(), ctx.build.stop()])
     await ctx.sync.stop()
     db?.close()

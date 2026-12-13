@@ -256,7 +256,7 @@ export class BuildScheduler {
   }
 }
 
-// ---------- 冒烟构建（配置写盘后当场验证，见 ARCHITECTURE 4.1） ----------
+// ---------- 旧同步冒烟构建（仅兼容测试；路由改用 VerificationCenter，见 ARCHITECTURE 4.1） ----------
 
 const SMOKE_TIMEOUT_MS = 240_000
 const SMOKE_LOG_TAIL = 40
@@ -273,10 +273,11 @@ export interface SmokeScheduler {
 }
 
 /**
- * 配置类写操作完成后同步跑一次 `vitepress build`。
+ * 旧版同步冒烟测试：写盘后立即跑一次 `vitepress build` 并等结果。
  *
- * 不这么做的话，配置改坏了要等用户下次手动构建才炸 —— 那时早已离开保存现场，
- * 只能靠回忆「上次改了什么」来归因。已有构建在跑时直接跳过：那次构建读的是改动前的配置。
+ * 仅保留给 scripts/build.test.ts 和外部兼容调用。配置保存路由已改用
+ * `VerificationCenter`（后台队列 + latest wins），不会再调用本函数；
+ * 因此这里的 `skipped` 语义不再影响保存安全。
  *
  * 成败只看退出码（与 BuildStatus 同源）；绝不解析日志关键词。
  */

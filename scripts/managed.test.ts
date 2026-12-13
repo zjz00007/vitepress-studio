@@ -161,6 +161,85 @@ ok('生成的 __featureOn 与 resolveFeatureState().on 结论一致（穷举开�
   assert.equal(rt.__featureOn(seoCfg.features, 'seo'), true)
 })
 
+console.log('2.7) llms.txt 摘要提取')
+function readLlmsRuntime() {
+  const start = wrapper.indexOf('function __stripInline')
+  const end = wrapper.indexOf('function __writeLlms')
+  assert.ok(start > 0 && end > start, '生成的运行时缺少摘要提取段')
+  return new Function(
+    'readFileSync',
+    `${wrapper.slice(start, end)}; return { __fmValue: __fmValue, __extractDescription: __extractDescription, __collectArticle: __collectArticle }`
+  )(fs.readFileSync) as {
+    __fmValue: (content: string, key: string) => string
+    __extractDescription: (content: string) => string
+    __collectArticle: (absFile: string, fallbackName: string) => { title: string; description: string; date: string } | null
+  }
+}
+const llmsRt = readLlmsRuntime()
+
+ok('YAML 折叠块 description 折叠成一行，不再把 ">-" 当正文', () => {
+  const md = `---
+description: >-
+  第一行说明，
+  第二行继续。
+title: 测试
+---
+
+# 标题`
+  assert.equal(llmsRt.__fmValue(md, 'description'), '第一行说明， 第二行继续。')
+})
+
+ok('空块 description 回退正文，不会输出 >- / |', () => {
+  const md = `---
+description: >-
+title: 测试
+---
+
+# 标题
+
+这是正文里足够长的一段描述文字，用来兜底。`
+  assert.equal(llmsRt.__fmValue(md, 'description'), '')
+  assert.equal(llmsRt.__extractDescription(md), '这是正文里足够长的一段描述文字，用来兜底。')
+})
+
+ok('正文摘要跳过 script setup 与纯图片行', () => {
+  const md = `---
+title: 组件测试
+---
+
+<script setup>
+import ToolCards from '../components/ToolCards.vue'
+</script>
+
+# 组件测试
+
+![icon-192-maskable.png](/images/x.png)
+
+真正的正文描述，长度足够被收录为摘要。`
+  assert.equal(llmsRt.__extractDescription(md), '真正的正文描述，长度足够被收录为摘要。')
+})
+
+ok('__collectArticle 读取多行 description 与 date', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-llms-'))
+  try {
+    const file = path.join(dir, 'post.md')
+    fs.writeFileSync(file, `---
+description: >-
+  智能收银系统**说明**，
+  支持离线收银。**
+date: 2026-12-12
+---
+
+# 测试文章`)
+    const art = llmsRt.__collectArticle(file, 'fallback')
+    assert.ok(art)
+    assert.equal(art!.description, '智能收银系统说明， 支持离线收银。')
+    assert.equal(art!.date, '2026-12-12')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 console.log('3) 去重：用户手写优先，派生值不覆盖')
 ok('派生标签一律走 __hasTag 过滤', () => {
   assert.ok(wrapper.includes('__siteTags.filter(function (t) { return !__hasTag(taken, t) })'))

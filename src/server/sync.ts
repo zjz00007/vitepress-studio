@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from 'chokidar'
 import type { FastifyReply } from 'fastify'
 
-export type SyncEvent = 'file-changed' | 'config-changed'
+export type SyncEvent = 'file-changed' | 'config-changed' | 'verify-changed'
 
 interface Client {
   reply: FastifyReply
@@ -31,7 +31,7 @@ export class SyncWatcher {
       ignored: [
         /[\\/]node_modules[\\/]/,
         /[\\/]\.git[\\/]/,
-        /[\\/]\.vitepress[\\/](?:cache|dist)[\\/]/,
+        /[\\/]\.vitepress[\\/](?:cache|dist|\.temp)(?:[\\/]|$)/,
         /[\\/]\.studio[\\/]/,
         // 迁移预览的求值快照临时文件（config 同目录，创建/删除不应触发文章列表与栏目缓存刷新）
         /[\\/]\.studio-snap-[^\\/]*\.mjs$/
@@ -72,8 +72,8 @@ export class SyncWatcher {
     }, 500)
   }
 
-  broadcast(type: SyncEvent): void {
-    const payload = `data: ${JSON.stringify({ type, ts: Date.now() })}\n\n`
+  broadcast(type: SyncEvent, extra?: Record<string, unknown>): void {
+    const payload = `data: ${JSON.stringify({ type, ts: Date.now(), ...extra })}\n\n`
     for (const client of this.clients) {
       try {
         client.reply.raw.write(payload)

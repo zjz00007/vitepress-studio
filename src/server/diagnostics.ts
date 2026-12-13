@@ -53,14 +53,50 @@ export async function diagnoseProject(
         continue
       }
       const data = entry.data ?? {}
-      if (typeof data.title !== 'string' || !data.title.trim()) {
-        items.push({
-          severity: 'warning',
-          kind: 'missing-title',
-          file: entry.rel,
-          message: '缺少 Frontmatter title，侧边栏将回退到一级标题或文件名',
-          fixable: true
-        })
+      const layout = typeof data.layout === 'string' ? data.layout.trim().toLowerCase() : ''
+      const title = typeof data.title === 'string' ? data.title.trim() : ''
+      const stem = path.basename(entry.rel).replace(/\.(md|markdown)$/i, '')
+
+      if (layout === 'home') {
+        // 首页由 layout 渲染 hero/features，页面标题不参与展示；页面标题为空时
+        // VitePress 会把 <title> 回退到站点名称。所以这里绝不能补 title ——
+        // 能补出来的只有文件名（"index"），它会顶掉站点名称；用户若把
+        // titleTemplate 设为 false，浏览器标题就只剩一个 "index"。
+        if (title && title === stem) {
+          items.push({
+            severity: 'warning',
+            kind: 'home-title',
+            file: entry.rel,
+            message: `首页 title 被写成了文件名「${title}」，会顶掉浏览器标题里的站点名称；可自动清除`,
+            fixable: true
+          })
+        } else if (!title) {
+          items.push({
+            severity: 'info',
+            kind: 'missing-title',
+            file: entry.rel,
+            message: '首页不显示页面标题，浏览器标题会回退到站点名称；无需补 title',
+            fixable: false
+          })
+        }
+      } else if (!title) {
+        if (!entry.hasH1 && stem === 'index') {
+          items.push({
+            severity: 'warning',
+            kind: 'missing-title',
+            file: entry.rel,
+            message: '缺少 Frontmatter title 且正文没有一级标题，文件名「index」不能作为标题，请手动填写',
+            fixable: false
+          })
+        } else {
+          items.push({
+            severity: 'warning',
+            kind: 'missing-title',
+            file: entry.rel,
+            message: '缺少 Frontmatter title，侧边栏将回退到一级标题或文件名',
+            fixable: true
+          })
+        }
       }
       if (typeof data.description !== 'string' || !data.description.trim()) {
         items.push({
@@ -138,6 +174,8 @@ interface InspectedFile {
   rel: string
   isIndex: boolean
   data?: Record<string, unknown>
+  /** 正文是否有一级标题（缺失 title 时用它决定能否安全补全） */
+  hasH1: boolean
   error?: string
 }
 
@@ -146,15 +184,25 @@ async function inspectFile(srcDirAbs: string, file: string): Promise<InspectedFi
   const isIndex = /(^|\/)index\.md$/i.test(rel)
   try {
     const raw = await fs.promises.readFile(file, 'utf-8')
-    return { rel, isIndex, data: matter(stripBom(raw)).data as Record<string, unknown> }
+    const parsed = matter(stripBom(raw))
+    return {
+      rel,
+      isIndex,
+      data: parsed.data as Record<string, unknown>,
+      hasH1: /^#\s+\S/m.test(parsed.content)
+    }
   } catch (e) {
-    return { rel, isIndex, error: (e as Error).message }
+    return { rel, isIndex, hasH1: false, error: (e as Error).message }
   }
 }
 
 /**
  * 一键修复：仅为可安全自动处理的项执行修复 ——
- * 缺失 title 时以一级标题（其次文件名）补入 Frontmatter，其余项仅提示。
+ * - `missing-title`：以一级标题（其次文件名）补入 Frontmatter；
+ * - `home-title`：清除首页（layout: home）误写成文件名的 title，让 `<title>` 回退站点名称。
+ *
+ * 首页永远不补 title：首页不展示页面标题，补出来的只会是文件名（"index"），
+ * 反而会把站点名称顶掉（titleTemplate:false 时浏览器标题就只剩 "index"）。
  *
  * 所有待写文件先规划、再一次性交给 beforeWrite 备份：逐文件调用会在修复
  * 30 篇时产生 30 份备份，且被「保留最近 20 次」的 prune 互相删掉，导致
@@ -169,7 +217,7 @@ export function fixDiagnostics(
   const plans: Array<{ abs: string; content: string }> = []
 
   for (const item of items) {
-    if (!item.fixable || item.kind !== 'missing-title' || !item.file) {
+    if (!item.fixable || (item.kind !== 'missing-title' && item.kind !== 'home-title') || !item.file) {
       skipped++
       continue
     }
@@ -183,13 +231,38 @@ export function fixDiagnostics(
       // 与诊断扫描保持同一套 BOM 处理：否则 BOM 会进正文，H1 正则也匹配不到
       const raw = stripBom(fs.readFileSync(abs, 'utf-8'))
       const parsed = matter(raw)
-      if (typeof parsed.data.title === 'string' && parsed.data.title.trim()) {
+      const layout = typeof parsed.data.layout === 'string' ? parsed.data.layout.trim().toLowerCase() : ''
+      const existingTitle = typeof parsed.data.title === 'string' ? parsed.data.title.trim() : ''
+      const stem = path.basename(item.file).replace(/\.(md|markdown)$/i, '')
+
+      if (item.kind === 'home-title') {
+        // 只清除「等于文件名」的误写：扫描后文件可能又被改过，别误删用户手写的标题
+        if (existingTitle !== stem) {
+          skipped++
+          continue
+        }
+        const next = { ...parsed.data }
+        delete next.title
+        plans.push({ abs, content: matter.stringify(parsed.content, next) })
+        continue
+      }
+
+      if (existingTitle) {
+        skipped++
+        continue
+      }
+      // 首页绝不补 title（会写成 "index" 并顶掉站点名称）
+      if (layout === 'home') {
         skipped++
         continue
       }
       const h1 = /^#\s+(.+)$/m.exec(parsed.content)
-      const fallback = path.basename(item.file).replace(/\.(md|markdown)$/i, '')
-      const title = (h1?.[1] ?? fallback).trim()
+      // 文件名 index 不是有效标题（栏目首页等），没有 H1 时交用户手动填写
+      if (!h1 && stem === 'index') {
+        skipped++
+        continue
+      }
+      const title = (h1?.[1] ?? stem).trim()
       plans.push({ abs, content: matter.stringify(parsed.content, { ...parsed.data, title }) })
     } catch {
       skipped++

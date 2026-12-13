@@ -83,6 +83,12 @@ function columnLabel(p: PostSummary): string {
   return columnLabelOf.value(dir)
 }
 
+/** 列表里的路由展示：栏目页显示成 /dir/（VitePress 的实际路由），普通文章 /xxxx */
+function displayRoute(p: PostSummary): string {
+  if (!p.isColumnPage) return `/${p.route}`
+  return `/${p.relPath.slice(0, p.relPath.lastIndexOf('/'))}/`
+}
+
 const filteredPosts = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   const dir = dirFilter.value ?? ''
@@ -295,7 +301,7 @@ onUnmounted(() => {
         />
         <div class="spacer" />
         <span v-if="postsLoading" class="small muted">加载中…</span>
-        <span class="small muted">共 {{ filteredPosts.length }} 篇</span>
+        <span class="small muted">共 {{ filteredPosts.length }} 项</span>
         <NButton size="small" type="primary" @click="showCreate = true">新增文章</NButton>
       </div>
 
@@ -321,22 +327,33 @@ onUnmounted(() => {
               <td>
                 <button type="button" class="cell-main link" @click="openPost(p.relPath)">
                   {{ p.title }}
-                  <NTag v-if="p.draft" size="tiny" type="warning" :bordered="false" style="margin-left: 6px">草稿</NTag>
+                  <NTag
+                    v-if="p.isColumnPage"
+                    size="tiny"
+                    type="info"
+                    :bordered="false"
+                    style="margin-left: 6px"
+                  >栏目页</NTag>
+                  <NTag v-else-if="p.draft" size="tiny" type="warning" :bordered="false" style="margin-left: 6px">草稿</NTag>
                 </button>
-                <div class="cell-sub cell-path">/{{ p.route }}</div>
+                <div class="cell-sub cell-path">{{ displayRoute(p) }}</div>
                 <div v-if="p.description" class="cell-sub" style="max-width: 480px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
                   {{ p.description }}
                 </div>
               </td>
               <td>{{ columnLabel(p) }}</td>
               <td>
-                <span class="tag" :class="p.draft ? 'orange' : 'green'">{{ p.draft ? '草稿' : '已发布' }}</span>
+                <span
+                  class="tag"
+                  :class="p.isColumnPage ? 'blue' : p.draft ? 'orange' : 'green'"
+                >{{ p.isColumnPage ? '栏目页' : p.draft ? '草稿' : '已发布' }}</span>
               </td>
               <td class="small">{{ formatTime(p.mtime) }}</td>
               <td>
                 <div class="ops">
                   <button type="button" class="link" @click="openPost(p.relPath)">编辑</button>
                   <NDropdown
+                    v-if="!p.isColumnPage"
                     trigger="click"
                     :options="menuOptions"
                     @select="(k: string | number) => onMenu(k, p)"

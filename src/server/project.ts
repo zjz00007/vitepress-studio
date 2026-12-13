@@ -76,6 +76,24 @@ function countPages(srcDirAbs: string): number {
   return count
 }
 
+/** 页面数只用于展示：短缓存避免 /api/project、迁移预览、保存后刷新反复全量遍历 */
+const PAGE_COUNT_TTL_MS = 2_000
+const pageCountCache = new Map<string, { expiresAt: number; count: number }>()
+
+function countPagesCached(srcDirAbs: string): number {
+  const now = Date.now()
+  const hit = pageCountCache.get(srcDirAbs)
+  if (hit && hit.expiresAt > now) return hit.count
+  const count = countPages(srcDirAbs)
+  pageCountCache.set(srcDirAbs, { expiresAt: now + PAGE_COUNT_TTL_MS, count })
+  return count
+}
+
+export function invalidatePageCountCache(srcDirAbs?: string): void {
+  if (srcDirAbs) pageCountCache.delete(srcDirAbs)
+  else pageCountCache.clear()
+}
+
 export interface DetectResult {
   info: ProjectInfo
   /** 原生配置文件绝对路径（存在时） */
@@ -166,7 +184,7 @@ export function detectProject(root: string, opts: DetectOptions = {}): DetectRes
     themeComposeAvailable:
       themeState === 'custom' && vitepressDir ? canComposeTheme(vitepressDir) : false,
     studioThemeFiles: vitepressDir ? (readThemeManifest(vitepressDir)?.files ?? []) : [],
-    pageCount: opts.skipPageCount ? 0 : countPages(path.join(root, srcDirRel)),
+    pageCount: opts.skipPageCount ? 0 : countPagesCached(path.join(root, srcDirRel)),
     isVitePressProject: Boolean(vitepressDir),
     shadowedKeys: []
   }

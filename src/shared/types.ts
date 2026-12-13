@@ -472,13 +472,19 @@ export interface PageNode {
   children?: PageNode[]
 }
 
-/** 文章列表条目（CMS 内容管理，排除 index.md 首页/栏目页） */
+/**
+ * 文章列表条目（CMS 内容管理）。
+ * 根目录 index.md（首页）不进列表；栏目目录下的 index.md 作为「栏目页」收录并带 isColumnPage 标记，
+ * 前端只允许编辑（发布 / 重命名 / 删除会破坏栏目结构，由栏目管理负责）。
+ */
 export interface PostSummary {
   relPath: string
   route: string
   title: string
   draft: boolean
   description?: string
+  /** 是否为栏目页（目录下的 index.md，非根目录首页） */
+  isColumnPage: boolean
   /** ISO 时间（文件修改时间） */
   mtime: string
 }
@@ -604,8 +610,10 @@ export interface ConfigApplyResponse {
   backupId: string | null
   injected: boolean
   mode: StudioAttachMode
-  /** 写盘后的冒烟构建结果 */
-  smoke?: SmokeResult
+  /** 写入后的 hash（客户端直接更新乐观锁，不再回读 /api/config） */
+  hash: string
+  /** 写盘后进入后台验证队列的凭据（不阻塞保存响应） */
+  verification: VerificationRecord
   /** 主题文件同步结果（apply 写盘后执行 syncThemeFiles） */
   theme?: ThemeSyncResult
 }
@@ -774,8 +782,8 @@ export interface BuildStatusResponse {
 }
 
 /**
- * 配置类写操作写盘后的冒烟构建结果：立刻跑一次 `vitepress build`，
- * 让「配置改坏了」在保存现场就报出来，而不是等用户下次手动构建才发现。
+ * 旧同步冒烟构建结果：仅保留给 `runSmokeTest()` 兼容测试 / 外部调用。
+ * 配置保存已改为 `VerificationRecord` 后台验证，不再在 apply 响应里返回 `SmokeResult`。
  * 成败只看退出码（与 BuildStatus 一致）；logTail 只回尾部，完整日志去「构建发布」看。
  */
 export interface SmokeResult {
@@ -790,10 +798,72 @@ export interface SmokeResult {
   logTail: string[]
 }
 
+// ---------- 后台验证（配置写盘后的异步冒烟构建） ----------
+
+/**
+ * 后台验证状态。与 SmokeResult 的区别：
+ * - 不阻塞保存请求，写盘成功后立即入队；
+ * - `superseded` 表示已被更新的保存取代（旧构建结果仍保留在历史里）；
+ * - `interrupted` 表示服务重启/进程被杀，绝不伪装成通过。
+ */
+export type VerificationState =
+  | 'queued'
+  | 'running'
+  | 'passed'
+  | 'failed'
+  | 'timeout'
+  | 'interrupted'
+  | 'superseded'
+
+export type VerificationReason = 'config' | 'shadow' | 'migrate' | 'manual' | 'retry'
+
+export interface VerificationRecord {
+  /** 本次验证唯一 id（revision + 随机后缀） */
+  id: string
+  /** 单调递增的提交序号 */
+  revision: number
+  state: VerificationState
+  reason: VerificationReason
+  queuedAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  durationMs: number | null
+  exitCode: number | null
+  /** 失败/超时时的日志尾部 */
+  logTail: string[]
+  /** 触发本次验证的那次写入备份；失败时可直接回滚 */
+  backupId: string | null
+  /** 构建输入指纹：相同则复用上次 passed，不重复构建 */
+  fingerprint: string
+  /** 是否真的跑了构建（指纹复用/无需构建时为 false） */
+  buildRan: boolean
+  /** 被哪个 revision 取代（仅 superseded） */
+  supersededBy?: number
+  /** 写盘前的快速检查提示（不阻断写入） */
+  warnings?: string[]
+}
+
+export interface VerifyStatusResponse {
+  latest: VerificationRecord | null
+  history: VerificationRecord[]
+  /** 构建进程当前是否在跑（手动构建也算） */
+  running: boolean
+  /** 是否有排队中的验证（去抖窗口内也算） */
+  pending: boolean
+}
+
 export interface DiagnosticItem {
   severity: 'error' | 'warning' | 'info'
   /** robots / sitemap 由服务端诊断产生，前端只按 severity 渲染 */
-  kind: 'broken-link' | 'missing-title' | 'missing-description' | 'invalid-frontmatter' | 'robots' | 'sitemap'
+  kind:
+    | 'broken-link'
+    | 'missing-title'
+    | 'missing-description'
+    | 'invalid-frontmatter'
+    | 'robots'
+    | 'sitemap'
+    /** 首页（layout: home）误写了与文件名相同的 title，会顶掉回退的站点名称 */
+    | 'home-title'
   file?: string
   message: string
   fixable: boolean
@@ -1091,8 +1161,8 @@ export interface ShadowApplyResponse {
   mode: StudioAttachMode
   /** 接管后的剩余遮蔽键 */
   shadowedKeys: string[]
-  /** 写盘后的冒烟构建结果 */
-  smoke?: SmokeResult
+  /** 写盘后进入后台验证队列的凭据 */
+  verification: VerificationRecord
 }
 
 // ---------- 迁移接管（把已有站点的核心数据吸收进 Studio，混合接管） ----------
@@ -1194,8 +1264,8 @@ export interface MigrateApplyResponse {
   hash: string
   mode: StudioAttachMode
   shadowedKeys: string[]
-  /** 写盘后的冒烟构建结果 */
-  smoke?: SmokeResult
+  /** 写盘后进入后台验证队列的凭据 */
+  verification: VerificationRecord
 }
 
 // ---------- 初始化向导 ----------

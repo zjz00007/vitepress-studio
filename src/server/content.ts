@@ -70,8 +70,9 @@ export class ContentManager {
   }
 
   /**
-   * 全站文章列表（CMS）：排除 index.md（首页/栏目页），按修改时间倒序。
-   * 标题取 Frontmatter title -> 一级标题 -> 文件名。
+   * 全站文章列表（CMS）：排除根目录 index.md（首页），栏目目录下的 index.md 作为
+   * 「栏目页」收录并标记 isColumnPage（前端只提供编辑入口）。按修改时间倒序。
+   * 标题取 Frontmatter title -> 一级标题 -> 文件名（栏目页回退到目录名）。
    */
   listPosts(): PostSummary[] {
     this.ensurePostCache()
@@ -102,7 +103,8 @@ export class ContentManager {
     ) {
       const directCounts = new Map<string, number>()
       for (const post of this.postCache!.values()) {
-        if (post.draft) continue
+        // 栏目页 index.md 不是文章：列表里要收录，但不能算进栏目直属文章数
+        if (post.draft || post.isColumnPage) continue
         const cut = post.relPath.lastIndexOf('/')
         if (cut === -1) continue // 根级文章不属于任何栏目
         const dir = post.relPath.slice(0, cut)
@@ -136,7 +138,8 @@ export class ContentManager {
     if (!this.postCache) return
     const rel = path.isAbsolute(input) ? this.files.relPathOf(input) : input.replace(/\\/g, '/')
     if (rel.startsWith('..') || !/\.(md|markdown)$/i.test(rel)) return
-    if (/^index\.(md|markdown)$/i.test(path.posix.basename(rel))) return
+    // 只忽略根目录首页 index.md；栏目目录下的 index.md 是栏目页，需要进入文章索引
+    if (/^index\.(md|markdown)$/i.test(rel)) return
     this.dirtyPostPaths.add(rel)
   }
 
@@ -168,11 +171,15 @@ export class ContentManager {
   /** 单文件 → PostSummary；一次读取同时取 title / draft / description / mtime */
   private buildPost(abs: string): PostSummary | null {
     const base = path.basename(abs)
-    if (/^index\.(md|markdown)$/i.test(base)) return null
     const relPath = this.files.relPathOf(abs)
+    // 根目录 index.md 是首页，不属内容管理；子目录 index.md 是栏目页，收录但单独标记
+    const isIndex = /^index\.(md|markdown)$/i.test(base)
+    if (isIndex && !relPath.includes('/')) return null
     let draft = false
     let description: string | undefined
-    let title = base.replace(/\.(md|markdown)$/i, '')
+    let title = isIndex
+      ? (relPath.slice(0, relPath.lastIndexOf('/')).split('/').pop() ?? base.replace(/\.(md|markdown)$/i, ''))
+      : base.replace(/\.(md|markdown)$/i, '')
     try {
       const parsed = matter(stripBom(fs.readFileSync(abs, 'utf-8')))
       const data = parsed.data as Record<string, unknown>
@@ -192,6 +199,7 @@ export class ContentManager {
       route: relPath.replace(/\.(md|markdown)$/i, ''),
       title,
       draft,
+      isColumnPage: isIndex,
       ...(description ? { description } : {}),
       mtime: fs.statSync(abs).mtime.toISOString()
     }

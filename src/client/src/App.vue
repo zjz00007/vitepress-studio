@@ -14,6 +14,7 @@ import ProjectView from './views/ProjectView.vue'
 import SetupWizardView from './views/SetupWizardView.vue'
 import LoginView from './views/LoginView.vue'
 import {
+  applyVerificationRecord,
   discardChanges,
   handleUnauthorized,
   initAuth,
@@ -21,13 +22,15 @@ import {
   logout,
   markDirty,
   onSaved,
+  onSyncEvent,
   refreshProject,
+  refreshVerification,
   useStudio,
   cleanConfig,
   registerConfigActions
 } from './store'
 import { api, ApiError, setUnauthorizedHandler } from './api'
-import { reportSmoke } from './lib/smoke'
+import VerificationBadge from './components/VerificationBadge.vue'
 import type { DiffEntry } from '../../shared/types'
 import { collectUnavailableFeatures } from '../../shared/features'
 import type { FeatureContext } from '../../shared/features'
@@ -284,7 +287,7 @@ interface SaveFlowState {
   injectReason: string | null
   managedTarget: string | null
   managedRevertContent: string | null
-  /** 写盘 + 冒烟构建进行中（约 10~30s）：锁住确认按钮 */
+  /** 写盘请求进行中（只包含校验/备份/写盘，通常几十毫秒；构建验证已移到后台） */
   saving: boolean
   /** 保存前提示：已启用但当前不会生效的功能 / 主题文件 skipped 原因 */
   warnings: string[]
@@ -403,21 +406,24 @@ async function confirmSave(attach: AttachChoice): Promise<void> {
     if (attach === 'managed') {
       await api.managedEnable(saveFlow.value.managedRevertContent ? { revertContent: saveFlow.value.managedRevertContent } : {})
     }
-    // apply 响应里携带最新 hash 由服务端计算，这里重新拉取保证一致
-    const cfg = await api.getConfig()
-    onSaved(cfg.hash, res.injected, cfg.mode)
+    // apply 响应已经带回新 hash / 模式 / 验证凭据：不再回读 /api/config，少一个 RTT 和一次竞态窗口
+    onSaved(res.hash, res.injected, res.mode)
+    applyVerificationRecord(res.verification)
     if (attach !== 'none') void refreshProject()
     saveFlow.value.visible = false
-    const sr = reportSmoke(res.smoke)
+    const verifying =
+      res.verification?.state === 'queued' || res.verification?.state === 'running'
     message.success(
       '配置已保存' +
         (attach === 'inject' ? '，config.mts 入口已注入' : attach === 'managed' ? '，托管模式已启用' : '') +
-        sr.note
+        (verifying ? '，正在后台验证构建' : '')
     )
-    if (sr.alert) dialog.error(sr.alert)
     // 主题文件未同步（custom 未融合 / 入口冲突等）：保存成功但功能不会生效，必须说清楚
     if (res.theme?.skipped) {
       message.warning(`配置已保存，但主题文件未同步：${res.theme.skipped}`, { duration: 10000 })
+    }
+    if (res.verification?.warnings?.length) {
+      message.warning(`保存前检查：${res.verification.warnings[0]}`, { duration: 8000 })
     }
     if (attach === 'inject') {
       message.info('后续修改将只写入 studio.config.json，不再触碰 config.mts', { duration: 6000 })
@@ -463,9 +469,15 @@ function discard(): void {
   })
 }
 
+let offVerifySync: (() => void) | null = null
+
 onMounted(() => {
   registerConfigActions({ save: () => void openSaveFlow(), discard })
   setUnauthorizedHandler(handleUnauthorized)
+  // 后台验证状态变化：SSE 只通知「变了」，完整状态从 /api/verify/status 拉取
+  offVerifySync = onSyncEvent((type) => {
+    if (type === 'verify-changed') void refreshVerification()
+  })
   void initAuth().then(() => {
     // 服务端模式未登录：停在登录页，不请求业务接口（避免一串 401）
     if (studio.authEnabled && !studio.authUser) return
@@ -474,6 +486,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  offVerifySync?.()
+  offVerifySync = null
   registerConfigActions(null)
   setUnauthorizedHandler(null)
 })
@@ -521,6 +535,7 @@ function goMenu(key: string): void {
         </button>
         <div class="spacer" />
         <span class="conn" title="本地服务已连接"><span class="conn-dot" />已连接</span>
+        <VerificationBadge />
         <NButton size="small" type="primary" :loading="previewLoading" @click="openPreview">
           <svg class="icon" viewBox="0 0 24 24" style="width: 15px; height: 15px; margin-right: 4px" v-html="icons.eye" />
           预览站点

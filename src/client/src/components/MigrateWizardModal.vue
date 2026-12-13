@@ -13,8 +13,7 @@ import {
   createDiscreteApi
 } from 'naive-ui'
 import { api, ApiError } from '../api'
-import { loadAll } from '../store'
-import { reportSmoke } from '../lib/smoke'
+import { applyVerificationRecord, loadAll } from '../store'
 import {
   canShowManagedFeature,
   composeFeaturePatch,
@@ -27,7 +26,7 @@ import type { DiffEntry, MigratePreviewResponse, StudioFeatures } from '../../..
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void }>()
 
-const { message, dialog } = createDiscreteApi(['message', 'dialog'])
+const { message } = createDiscreteApi(['message'])
 
 const preview = ref<MigratePreviewResponse | null>(null)
 const loading = ref(false)
@@ -193,11 +192,16 @@ async function confirmApply(): Promise<void> {
     })
     const attachText =
       res.attachMode === 'managed' ? '并启用托管' : res.attachMode === 'inject' ? '并注入配置合并入口' : ''
-    const sr = reportSmoke(res.smoke)
+    applyVerificationRecord(res.verification)
+    const verifying =
+      res.verification?.state === 'queued' || res.verification?.state === 'running'
     message.success(
-      `已接管 ${p.selected.length} 个字段${attachText}，备份 ${res.backupId} 可在「备份管理」回滚` + sr.note
+      `已接管 ${p.selected.length} 个字段${attachText}，备份 ${res.backupId} 可在「备份管理」回滚` +
+        (verifying ? '，后台验证已入队' : '')
     )
-    if (sr.alert) dialog.error(sr.alert)
+    if (res.verification?.warnings?.length) {
+      message.warning(`保存前检查：${res.verification.warnings[0]}`, { duration: 8000 })
+    }
     emit('update:show', false)
     await loadAll()
   } catch (e) {
