@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import type { Stats } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
@@ -18,6 +19,10 @@ import type {
   PostCreateRequest,
   UploadRequest,
   ImageDeleteRequest,
+  MediaSettingsView,
+  MediaSettingsUpdateRequest,
+  MediaSecretsUpdateRequest,
+  DependencyInstallRequest,
   SidebarGenerateRequest,
   PublishCheckRequest,
   PublishPreviewRequest,
@@ -71,6 +76,8 @@ import { invalidateConfigSnapshot } from './configSnapshot.js'
 import { planAttach } from './attachPlan.js'
 import { SetupRunner } from './setup.js'
 import { seedStudioConfigAfterSetup } from './setupTakeover.js'
+import { OptionalDepsInstaller, isOptionalDependencyId } from './optionalDeps.js'
+import { ProjectDepsRunner } from './projectDeps.js'
 import { invalidatePagesCache, scanPagesCached, extractTitle } from './pages.js'
 import { invalidatePageCountCache } from './project.js'
 import { FileManager, sha1 } from './files.js'
@@ -85,8 +92,18 @@ import {
   LIST_END,
   type ColumnIndexPlan
 } from './column.js'
-import { ContentManager, saveUploadedImage, type MarkdownWriteRequest } from './content.js'
-import { deleteImage, listImages, lookupImage } from './images.js'
+import { ContentManager, type MarkdownWriteRequest } from './content.js'
+import { createImageProvider, type ImageProvider } from './images/provider.js'
+import { ImageProviderError } from './images/errors.js'
+import {
+  clearMediaSecrets,
+  loadMediaSettings,
+  mediaProviderConfigs,
+  mediaProviderSource,
+  mediaSecretState,
+  saveMediaSecrets,
+  saveMediaSettings
+} from './settings.js'
 import { applyColumnConfig, buildColumnIndexContent } from './columns.js'
 import { COLUMN_SLUG_RE, MAX_COLUMN_DEPTH, columnDepth, joinColumnDir, normalizeColumnDir } from '../shared/columnPath.js'
 import { buildColumnSidebar, countNewLinks, createDateResolver, generateSidebar, mergesIntoByDir, mergeAddOnly, normalizeSidebar, resolveSidebarPrefix } from './autosidebar.js'
@@ -114,6 +131,22 @@ function stableStringify(value: unknown): string {
     .sort()
     .map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`)
     .join(',')}}`
+}
+
+/**
+ * 解码上传内容：兼容裸 base64 与 data URI（data:image/png;base64,...）。
+ * Buffer.from 对非法字符是宽容的，真正的格式校验交给 provider 的 magic bytes。
+ */
+function decodeBase64Payload(raw: unknown): Buffer | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null
+  const comma = raw.indexOf(',')
+  const payload = raw.startsWith('data:') && comma >= 0 ? raw.slice(comma + 1) : raw
+  try {
+    const buf = Buffer.from(payload, 'base64')
+    return buf.length > 0 ? buf : null
+  } catch {
+    return null
+  }
 }
 
 export interface ServerOptions {
@@ -144,6 +177,7 @@ export interface ServerContext {
   injectedContent: string | null
   files: FileManager
   content: ContentManager
+  images: ImageProvider
   preview: PreviewScheduler
   sync: SyncWatcher
   build: BuildScheduler
@@ -177,6 +211,11 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
 
   const sync = new SyncWatcher()
   const setup = new SetupRunner(opts.root)
+  // 可选依赖（COS/OSS SDK）可视化安装：装到 Studio 用户目录，装完重建图片 provider
+  const depsInstaller = new OptionalDepsInstaller({
+    projectRoot: opts.root,
+    onInstalled: () => reloadImageProvider()
+  })
 
   function buildContext(detect: DetectResult): ServerContext {
     const files = new FileManager(detect.srcDirAbs)
@@ -198,12 +237,16 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
         })
       }
     })
+    // 上次进程中断遗留的验证（interrupted）在启动时自动重新入队，
+    // 否则右上角会一直停在「验证中断」，直到用户手动重新验证或再次保存。
+    if (detect.info.isVitePressProject) verify.resumeInterrupted()
     return {
       detect,
       backup: new BackupManager(detect.info.vitepressDir, detect.info.root),
       injectedContent: null,
       files,
       content: new ContentManager(files),
+      images: createImageProvider(detect.srcDirAbs, opts.root),
       preview: new PreviewScheduler(
         opts.root,
         detect.info.srcDir,
@@ -226,6 +269,12 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     )
   }
   let ctx: ServerContext = buildContext(initialDetect)
+  // 项目依赖（node_modules/vitepress）可视化安装：装到项目根，成功后就地刷新项目探测
+  const projectDeps = new ProjectDepsRunner(opts.root, {
+    onInstalled: () => {
+      ctx.detect = detectProject(opts.root)
+    }
+  })
 
   // 账号 / 会话 / 审计库只在服务端模式启用；本地模式零变化
   let db: StudioDatabase | null = null
@@ -1102,17 +1151,21 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   // ---- 图片上传 ----
   app.post('/api/upload', async (req, reply) => {
     const body = req.body as UploadRequest
+    if (!body?.filename) return reply.code(400).send({ error: '缺少 filename 参数' })
+    const data = decodeBase64Payload(body.data)
+    if (!data) return reply.code(400).send({ error: '缺少图片内容或 base64 无效' })
     try {
-      if (!body?.filename || !body?.data) return reply.code(400).send({ error: '参数不完整' })
-      const saved = saveUploadedImage(ctx.detect.srcDirAbs, body.filename, body.data, body.category)
-      return { url: saved.url, category: saved.category }
+      return await ctx.images.upload({ filename: body.filename, data, category: body.category })
     } catch (e) {
-      return reply.code(400).send({ error: (e as Error).message })
+      const err = e as Error & { statusCode?: number }
+      const status =
+        err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 400
+      return reply.code(status).send({ error: err.message })
     }
   })
 
   // ---- 图片管理（画廊） ----
-  app.get('/api/images', async () => ({ images: await listImages(ctx.detect.srcDirAbs) }))
+  app.get('/api/images', async () => ({ images: await ctx.images.list() }))
 
   /**
    * 图片响应统一出口：画廊/编辑器会反复请求同一张图（lazy 加载、切页面回来）。
@@ -1121,7 +1174,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   function sendImage(
     req: FastifyRequest,
     reply: FastifyReply,
-    hit: NonNullable<ReturnType<typeof lookupImage>>
+    hit: { abs: string; mime: string; stat: Stats }
   ) {
     const etag = `"${hit.stat.mtimeMs.toString(16)}-${hit.stat.size.toString(16)}"`
     reply.header('Cache-Control', 'private, max-age=86400')
@@ -1134,13 +1187,30 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     return reply.type(hit.mime).send(fs.createReadStream(hit.abs))
   }
 
+  /** provider.read 的统一出口：本地流式返回，云端 302 到短时签名地址 */
+  async function replyImage(req: FastifyRequest, reply: FastifyReply, relPath: string) {
+    try {
+      const hit = await ctx.images.read(relPath)
+      if (!hit) return reply.code(404).send({ error: '图片不存在' })
+      if (hit.kind === 'redirect') {
+        // 签名地址会变且有时效，不能把 302 本身缓存住
+        reply.header('Cache-Control', 'no-store')
+        return reply.code(302).header('location', hit.url).send()
+      }
+      return sendImage(req, reply, hit)
+    } catch (e) {
+      const err = e as { statusCode?: number; message?: string }
+      return reply
+        .code(err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500)
+        .send({ error: err.message ?? '读取图片失败' })
+    }
+  }
+
   // 图片原始内容（仅供本工具画廊缩略图使用），路径强制限制在 public/ 内
   app.get('/api/images/raw', async (req, reply) => {
     const p = (req.query as { path?: string }).path
     if (!p) return reply.code(400).send({ error: '缺少 path 参数' })
-    const hit = lookupImage(ctx.detect.srcDirAbs, p)
-    if (!hit) return reply.code(404).send({ error: '图片不存在' })
-    return sendImage(req, reply, hit)
+    return replyImage(req, reply, p)
   })
 
   // 图片直链（对齐 VitePress：public/ 挂在站点根）。
@@ -1148,9 +1218,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
   // Studio 自己的服务也要能出这些文件，否则编辑器右侧预览 <img src="/images/xxx"> 会 404。
   app.get('/images/*', async (req, reply) => {
     const rest = (req.params as { '*': string })['*'] ?? ''
-    const hit = lookupImage(ctx.detect.srcDirAbs, `public/images/${rest}`)
-    if (!hit) return reply.code(404).send({ error: '图片不存在' })
-    return sendImage(req, reply, hit)
+    return replyImage(req, reply, `public/images/${rest}`)
   })
 
   // 删除图片：删除前先备份，可在「备份管理」回滚
@@ -1158,12 +1226,135 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const body = req.body as ImageDeleteRequest
     if (!body?.path) return reply.code(400).send({ error: '缺少 path 参数' })
     try {
-      deleteImage(ctx.detect.srcDirAbs, body.path, (abs) => ctx.backup.create([abs]))
+      await ctx.images.remove(body.path, { beforeDelete: (abs) => ctx.backup.create([abs]) })
       return { ok: true }
     } catch (e) {
-      const msg = (e as Error).message
-      return reply.code(msg.includes('路径非法') ? 400 : 404).send({ error: msg })
+      const err = e as Error & { statusCode?: number }
+      const msg = err.message
+      const status =
+        err.statusCode && err.statusCode >= 400 && err.statusCode < 600
+          ? err.statusCode
+          : msg.includes('路径非法')
+            ? 400
+            : 404
+      return reply.code(status).send({ error: msg })
     }
+  })
+
+  /** 当前媒体设置的只读视图（密钥永远只给脱敏状态；每个后端各带自己的配置/状态） */
+  function currentMediaView(): MediaSettingsView {
+    const media = loadMediaSettings()
+    const configs = mediaProviderConfigs()
+    return {
+      provider: media.provider,
+      providerSource: mediaProviderSource(),
+      bucket: media.bucket ?? null,
+      region: media.region ?? null,
+      domain: media.domain ?? null,
+      prefix: media.prefix ?? null,
+      providers: {
+        cos: {
+          bucket: configs.cos?.bucket ?? null,
+          region: configs.cos?.region ?? null,
+          domain: configs.cos?.domain ?? null,
+          prefix: configs.cos?.prefix ?? null
+        },
+        oss: {
+          bucket: configs.oss?.bucket ?? null,
+          region: configs.oss?.region ?? null,
+          domain: configs.oss?.domain ?? null,
+          prefix: configs.oss?.prefix ?? null
+        }
+      },
+      secret: mediaSecretState(),
+      secrets: {
+        cos: mediaSecretState('cos'),
+        oss: mediaSecretState('oss')
+      }
+    }
+  }
+
+  /** 设置/凭证变化后重建 provider，下一次上传立即使用新后端 */
+  function reloadImageProvider(): void {
+    ctx.images = createImageProvider(ctx.detect.srcDirAbs, opts.root)
+  }
+
+  // ---- 媒体存储设置（写用户级 settings.json / secrets.json，不写 studio.config.json） ----
+  app.get('/api/media/settings', async () => currentMediaView())
+
+  app.post('/api/media/settings', async (req, reply) => {
+    const body = req.body as MediaSettingsUpdateRequest
+    if (!body || typeof body !== 'object') return reply.code(400).send({ error: '缺少设置内容' })
+    if (
+      body.provider !== undefined &&
+      !['local', 'cos', 'oss'].includes(body.provider)
+    ) {
+      return reply.code(400).send({ error: '不支持的存储后端' })
+    }
+    try {
+      saveMediaSettings({
+        provider: body.provider,
+        bucket: body.bucket === null ? '' : body.bucket,
+        region: body.region === null ? '' : body.region,
+        domain: body.domain === null ? '' : body.domain,
+        prefix: body.prefix === null ? '' : body.prefix
+      })
+      reloadImageProvider()
+      return currentMediaView()
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+
+  app.post('/api/media/secrets', async (req, reply) => {
+    const body = req.body as MediaSecretsUpdateRequest
+    if (!body || typeof body !== 'object') return reply.code(400).send({ error: '缺少凭证内容' })
+    try {
+      const provider = body.provider === 'cos' || body.provider === 'oss' ? body.provider : undefined
+      saveMediaSecrets(
+        {
+          secretId: body.secretId,
+          secretKey: body.secretKey,
+          sessionToken: body.sessionToken
+        },
+        provider
+      )
+      reloadImageProvider()
+      return currentMediaView()
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+
+  app.post('/api/media/secrets/clear', async (req) => {
+    const body = (req.body ?? {}) as { provider?: unknown }
+    clearMediaSecrets(body.provider === 'cos' || body.provider === 'oss' ? body.provider : undefined)
+    reloadImageProvider()
+    return currentMediaView()
+  })
+
+  app.post('/api/media/test', async () => {
+    try {
+      return await ctx.images.test()
+    } catch (e) {
+      const err = e as Error
+      return {
+        ok: false,
+        provider: loadMediaSettings().provider,
+        message: err instanceof ImageProviderError ? err.message : `连接测试失败：${err.message}`
+      }
+    }
+  })
+
+  // ---- 可选依赖可视化安装（COS / OSS SDK，装到 Studio 用户目录） ----
+  app.get('/api/deps/status', async () => depsInstaller.status())
+
+  app.post('/api/deps/install', async (req, reply) => {
+    const body = req.body as DependencyInstallRequest | null
+    if (!body || !isOptionalDependencyId(body.id)) {
+      return reply.code(400).send({ error: '未知的依赖 id（仅支持 cos / oss）' })
+    }
+    return depsInstaller.install(body.id)
   })
 
   // ---- 侧边栏自动生成（只增不删） ----
@@ -1657,6 +1848,11 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const disk = readStudioConfig(ctx.detect.info.vitepressDir)
     return { broken: findBrokenLinks(disk.config, ctx.detect.srcDirAbs) }
   })
+
+  // ---- 项目依赖可视化安装（站点缺 node_modules/vitepress 时） ----
+  // 只做 install，不修改 package.json；服务端模式仅管理员可用（shared/auth.ts 规则）
+  app.get('/api/project/deps/status', async () => projectDeps.status())
+  app.post('/api/project/deps/install', async () => projectDeps.install())
 
   // ---- 开发服务器调度 ----
   app.post('/api/preview/start', async () => ctx.preview.start())

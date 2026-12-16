@@ -24,11 +24,17 @@ function readPackageJson(dir: string): Record<string, unknown> | null {
   }
 }
 
-function detectPackageManager(root: string): ProjectInfo['packageManager'] {
+export function detectPackageManager(root: string): ProjectInfo['packageManager'] {
   if (fs.existsSync(path.join(root, 'pnpm-lock.yaml'))) return 'pnpm'
   if (fs.existsSync(path.join(root, 'yarn.lock'))) return 'yarn'
   if (fs.existsSync(path.join(root, 'bun.lockb')) || fs.existsSync(path.join(root, 'bun.lock'))) return 'bun'
   if (fs.existsSync(path.join(root, 'package-lock.json'))) return 'npm'
+  // 没有 lockfile 时参考 package.json 的 packageManager 字段（如 pnpm@9.0.0）
+  const field = readPackageJson(root)?.packageManager
+  if (typeof field === 'string') {
+    const name = field.split('@')[0]
+    if (name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bun') return name
+  }
   return 'unknown'
 }
 
@@ -116,7 +122,8 @@ export function detectProject(root: string, opts: DetectOptions = {}): DetectRes
     ...((pkg?.dependencies as Record<string, string>) ?? {}),
     ...((pkg?.devDependencies as Record<string, string>) ?? {})
   }
-  const hasVitePress = 'vitepress' in pkgDeps || fs.existsSync(path.join(root, 'node_modules', 'vitepress', 'package.json'))
+  const dependenciesReady = fs.existsSync(path.join(root, 'node_modules', 'vitepress', 'package.json'))
+  const hasVitePress = 'vitepress' in pkgDeps || dependenciesReady
 
   // 文档根目录：优先 docs、项目根，再递归找 */.vitepress（深度 ≤3，覆盖自定义 srcDir）
   let srcDirRel = ''
@@ -174,6 +181,7 @@ export function detectProject(root: string, opts: DetectOptions = {}): DetectRes
     vitepressDir,
     configRelPath,
     vitepressVersion: hasVitePress ? readVitePressVersion(root, pkg) : null,
+    dependenciesReady,
     packageManager: detectPackageManager(root),
     injected: false,
     managed: wrapper !== null,

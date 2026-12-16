@@ -327,6 +327,9 @@ ok('FeaturesView：面板走 Record<FeatureId, Component>，每个功能都有�
   // 主控件必须走注册表，不能回到硬编码 id 列表（那是「加功能没开关」的根源）
   assert.ok(view.includes(`activeMeta.master === 'switch'`), '详情头主开关应读取 activeMeta.master')
   assert.ok(view.includes('featureCountLabel(studio.config, activeId)'), '计数 chip 应走 featureCountLabel')
+  // 面板必须按需加载：静态 import 会把所有面板塞进同一个路由 chunk，功能越多首屏越慢
+  assert.ok(view.includes('defineAsyncComponent'), '面板必须用 defineAsyncComponent 按需加载')
+  assert.ok(view.includes('function asyncPanel('), '面板加载器应集中在一个 asyncPanel 工厂里')
   // 拆出去的面板组件必须真实存在，且统一从 lib/featureState 取「是否启用 / 载体是否可用」
   const panelDir = new URL('../src/client/src/components/features/', import.meta.url)
   const panels = {
@@ -338,13 +341,35 @@ ok('FeaturesView：面板走 Record<FeatureId, Component>，每个功能都有�
     RobotsPanel: 'RobotsPanel.vue'
   }
   for (const [name, file] of Object.entries(panels)) {
-    assert.ok(view.includes(`${name} from`), `FeaturesView 未引入 ${name}`)
+    assert.ok(
+      view.includes(`() => import('../components/features/${file}')`),
+      `FeaturesView 未异步引入 ${name}`
+    )
+    assert.ok(
+      !view.includes(`import ${name} from`),
+      `${name} 不能静态引入，否则会回到单个大 chunk`
+    )
     const panelUrl = new URL(file, panelDir)
     assert.ok(fs.existsSync(panelUrl), `缺少面板文件 components/features/${file}`)
     const txt = fs.readFileSync(panelUrl, 'utf-8')
     assert.ok(
       txt.includes("from '../../composables/featureState'"),
       `${file} 应从 composables/featureState 取启用/可用判据，而不是自己读 enabled`
+    )
+  }
+  // 首页区块 / 价格方案编辑器同样按需加载（它们依赖 vuedraggable 等重型模块）
+  const editors = {
+    HomeBlocksEditor: 'HomeBlocksEditor.vue',
+    PricingEditor: 'PricingEditor.vue'
+  }
+  for (const [name, file] of Object.entries(editors)) {
+    assert.ok(
+      view.includes(`() => import('../components/${file}')`),
+      `FeaturesView 未异步引入 ${name}`
+    )
+    assert.ok(
+      !view.includes(`import ${name} from`),
+      `${name} 不能静态引入，否则会回到单个大 chunk`
     )
   }
 })

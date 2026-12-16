@@ -13,8 +13,9 @@
  *   3. 右栏正文：渐进披露（未启用只给「启用后可配置」说明，不渲染整张表单）。
  *
  * 面板按需挂载：`PANEL_COMPONENTS`（Record<FeatureId, Component>）是 id → 组件的唯一映射，
- * 同一时刻只实例化当前面板；此前用 v-show 把所有面板都挂载，重型编辑器（CodeMirror 等）
- * 会被一起拉起来。加功能漏接面板会直接编译失败，不再靠模板字面量。
+ * 同一时刻只实例化当前面板，且每个面板用 defineAsyncComponent 独立加载；此前用 v-show 把所有面板
+ * 都挂载、又静态 import 进同一个路由 chunk，重型编辑器（CodeMirror 等）会被一起拉起来。
+ * 加功能漏接面板会直接编译失败，不再靠模板字面量。
  *
  * 两类载体（见 shared/features.ts）：
  * - theme：首页区块 / 价格方案 / 富页脚 / 广告位，由生成的客户端主题文件承载（custom 主题需融合模式）；
@@ -22,19 +23,11 @@
  *
  * 所有改动写 studio.config.features，走 ConfigSaveBar 的 diff 保存流。
  */
-import { computed, nextTick, ref } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, ref } from 'vue'
 import type { Component } from 'vue'
-import { NButton, NSelect, NSwitch } from 'naive-ui'
+import { NButton, NSelect, NSpin, NSwitch } from 'naive-ui'
 import type { SelectGroupOption } from 'naive-ui'
-import HomeBlocksEditor from '../components/HomeBlocksEditor.vue'
-import PricingEditor from '../components/PricingEditor.vue'
 import ConfigSaveBar from '../components/ConfigSaveBar.vue'
-import FooterPanel from '../components/features/FooterPanel.vue'
-import AdsPanel from '../components/features/AdsPanel.vue'
-import LlmsPanel from '../components/features/LlmsPanel.vue'
-import SeoPanel from '../components/features/SeoPanel.vue'
-import SitemapPanel from '../components/features/SitemapPanel.vue'
-import RobotsPanel from '../components/features/RobotsPanel.vue'
 import { markDirty, navigate, useStudio } from '../store'
 import { useFeatureContext } from '../composables/featureState'
 import {
@@ -79,20 +72,44 @@ const featureCtx = useFeatureContext()
 const activeId = ref<FeatureId>('homeBlocks')
 
 /**
+ * 面板按需加载：每个面板独立 chunk，同一时刻只下载当前面板。
+ * 以前 8 个面板全部静态 import，全落在 FeaturesView 的路由 chunk 里，
+ * 功能越加越多、首屏越慢；现在只有真正点开的面板才加载。
+ */
+const PANEL_LOADING: Component = {
+  name: 'FeaturePanelLoading',
+  render: () => h('div', { class: 'panel-loading' }, [h(NSpin, { size: 'small' })])
+}
+
+function asyncPanel(loader: () => Promise<{ default: Component }>): Component {
+  return defineAsyncComponent({
+    loader,
+    loadingComponent: PANEL_LOADING,
+    // 120ms 内加载完不闪加载态；发版后旧 chunk 404 时重试两次再报错
+    delay: 120,
+    timeout: 30000,
+    onError(_error, retry, fail, attempts) {
+      if (attempts <= 2) retry()
+      else fail()
+    }
+  })
+}
+
+/**
  * 功能 id → 详情面板组件。
  * `Record<FeatureId, Component>` 就是编译期护栏：新增功能却忘了接面板时 tsc 直接报错，
  * 不会像模板里的 `v-show` 分支那样静默点进去一片空白。
- * 只挂载当前面板（非 v-show 全量挂载），相当于顺手去掉了「所有编辑器同时实例化」的性能悬崖。
+ * 只挂载当前面板（非 v-show 全量挂载），且每个面板异步加载（见 asyncPanel）。
  */
 const PANEL_COMPONENTS: Record<FeatureId, Component> = {
-  homeBlocks: HomeBlocksEditor,
-  pricing: PricingEditor,
-  footer: FooterPanel,
-  ads: AdsPanel,
-  llms: LlmsPanel,
-  seo: SeoPanel,
-  sitemap: SitemapPanel,
-  robots: RobotsPanel
+  homeBlocks: asyncPanel(() => import('../components/HomeBlocksEditor.vue')),
+  pricing: asyncPanel(() => import('../components/PricingEditor.vue')),
+  footer: asyncPanel(() => import('../components/features/FooterPanel.vue')),
+  ads: asyncPanel(() => import('../components/features/AdsPanel.vue')),
+  llms: asyncPanel(() => import('../components/features/LlmsPanel.vue')),
+  seo: asyncPanel(() => import('../components/features/SeoPanel.vue')),
+  sitemap: asyncPanel(() => import('../components/features/SitemapPanel.vue')),
+  robots: asyncPanel(() => import('../components/features/RobotsPanel.vue'))
 }
 const activePanel = computed(() => PANEL_COMPONENTS[activeId.value])
 

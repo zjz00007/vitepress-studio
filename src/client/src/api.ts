@@ -26,6 +26,14 @@ import type {
   UploadResponse,
   ImageListResponse,
   ImageDeleteRequest,
+  MediaCloudProviderId,
+  MediaSettingsView,
+  MediaSettingsUpdateRequest,
+  MediaSecretsUpdateRequest,
+  MediaTestResult,
+  DependencyInstallRequest,
+  DependencyStatusResponse,
+  ProjectDepsStatusResponse,
   BuildStatusResponse,
   BackupRecord,
   DiagnosticReport,
@@ -254,6 +262,39 @@ export const api = {
     request<{ ok: boolean }>('/api/images/delete', { method: 'POST', body: JSON.stringify(body) }),
   /** 画廊缩略图地址（走 studio 服务原始端点，限制在 public/ 内） */
   imageUrl: (path: string) => `/api/images/raw?path=${encodeURIComponent(path)}`,
+  // ---- 媒体存储设置（工具级；不写 studio.config.json） ----
+  getMediaSettings: () => request<MediaSettingsView>('/api/media/settings'),
+  saveMediaSettings: (body: MediaSettingsUpdateRequest) =>
+    request<MediaSettingsView>('/api/media/settings', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  saveMediaSecrets: (body: MediaSecretsUpdateRequest) =>
+    request<MediaSettingsView>('/api/media/secrets', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  clearMediaSecrets: (provider?: MediaCloudProviderId) =>
+    request<MediaSettingsView>('/api/media/secrets/clear', {
+      method: 'POST',
+      body: JSON.stringify({ provider })
+    }),
+  testMedia: () =>
+    request<MediaTestResult>('/api/media/test', { method: 'POST', body: JSON.stringify({}) }),
+  // ---- 可选依赖可视化安装（COS / OSS SDK） ----
+  depsStatus: () => request<DependencyStatusResponse>('/api/deps/status'),
+  installDependency: (body: DependencyInstallRequest) =>
+    request<DependencyStatusResponse>('/api/deps/install', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  // ---- 项目依赖可视化安装（站点 node_modules/vitepress） ----
+  projectDepsStatus: () => request<ProjectDepsStatusResponse>('/api/project/deps/status'),
+  projectDepsInstall: () =>
+    request<ProjectDepsStatusResponse>('/api/project/deps/install', {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
   generateSidebar: (body: SidebarGenerateRequest) =>
     request<SidebarGenerateResponse>('/api/sidebar/generate', { method: 'POST', body: JSON.stringify(body) }),
   scanLinks: () => request<LinkScanResponse>('/api/links/scan', { method: 'POST', body: JSON.stringify({}) }),

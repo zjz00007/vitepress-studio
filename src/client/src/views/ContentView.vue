@@ -360,6 +360,12 @@ onUnmounted(() => {
                   >
                     <NButton size="tiny" quaternary title="更多操作">⋯</NButton>
                   </NDropdown>
+                  <!--
+                    栏目页没有「更多」菜单，但操作列是右对齐的：少了 ⋯ 会让「编辑」右移一个按钮宽度，
+                    和其它行错开。这里留一个同尺寸的隐藏占位（.ops-placeholder 只设 visibility: hidden，
+                    保留占位宽高，也不可点击 / 不进无障碍树）。
+                  -->
+                  <NButton v-else size="tiny" quaternary class="ops-placeholder" aria-hidden="true">⋯</NButton>
                 </div>
               </td>
             </tr>

@@ -105,6 +105,29 @@ function onlyKeys(obj: Record<string, unknown>, keys: readonly string[]): boolea
 }
 
 /**
+ * 配置里只允许图片路径，不允许内联 base64 大图。
+ *
+ * 为什么必须挡：studio.config.json 会进 diff 预览、20 份备份、SSE 与 hash 计算，
+ * 一张 2MB 的 base64 截图就能把它撑到十几 MB（每个备份再复制一份）。
+ * 4KB 以下的小图标放行，兼容历史数据。
+ */
+const MAX_INLINE_IMAGE_CHARS = 4096
+
+function hasOversizedInlineImage(value: unknown, depth = 0): boolean {
+  if (depth > 8) return false
+  if (typeof value === 'string') {
+    return value.length > MAX_INLINE_IMAGE_CHARS && /^data:image\//i.test(value)
+  }
+  if (Array.isArray(value)) return value.some((v) => hasOversizedInlineImage(v, depth + 1))
+  if (value && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((v) =>
+      hasOversizedInlineImage(v, depth + 1)
+    )
+  }
+  return false
+}
+
+/**
  * theme 字段形态校验（仅主题外观：preset / brand / compose；独立导出供单测直接 import）。
  * 页面内容扩展（footer/homeBlocks/pricing/ads）与构建增强（llms/seo/sitemap/robots）见 isValidFeatures。
  * 允许前端拖拽残留的 __ 前缀键（cleanConfig 落盘前会剥离）。
@@ -143,6 +166,8 @@ export function isValidFeatures(v: unknown): boolean {
   if (!isPlainObject(v)) return false
   const f = v as Record<string, unknown>
   if (!onlyKeys(f, [...FEATURE_IDS, ...FEATURE_EXTRA_KEYS])) return false
+  // 内联 base64 大图会把 diff / 备份 / SSE 全部拖垮：配置只存路径，图片走上传接口
+  if (hasOversizedInlineImage(f)) return false
 
   // 首页区块顺序（非功能键，只校验形态）：未知 id / 重复项直接拒绝，避免落盘脏数据
   if (f.homeOrder !== undefined) {

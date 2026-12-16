@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRequire } from 'node:module'
+import { PROJECT_DEPS_MISSING_MESSAGE } from './projectDeps.js'
 import { childEnv, spawnSafe } from './shell.js'
 
 export interface PreviewStatus {
@@ -56,12 +56,18 @@ export class PreviewScheduler {
   start(): PreviewStatus {
     if (this.isRunning()) return this.status()
     this.logs = []
+    const picked = this.pickCommand()
+    if ('error' in picked) {
+      this.logs.push(picked.error)
+      this.startedAt = null
+      return this.status()
+    }
     this.startedAt = new Date().toISOString()
 
-    const { command, args } = this.pickCommand()
+    const { command, args } = picked
     let child: ChildProcess
     try {
-      // spawnSafe：Windows 的 npx.cmd 会自动经 shell（此前固定 shell:false 会直接抛 EINVAL）
+      // 本地 vitepress bin 由 node 直调：保持 args 数组 + shell:false，带空格的 node 路径不会被截断
       child = spawnSafe(command, args, {
         cwd: this.root,
         env: childEnv(),
@@ -127,26 +133,16 @@ export class PreviewScheduler {
     this.startedAt = null
   }
 
-  private pickCommand(): { command: string; args: string[] } {
-    // 优先直接调用本地安装的 vitepress，避免 npx 解析开销与 Windows npx.cmd 差异
-    try {
-      const req = createRequire(path.join(this.root, 'package.json'))
-      const pkgJson = req.resolve('vitepress/package.json') as string
-      const binJs = path.join(path.dirname(pkgJson), 'bin', 'vitepress.js')
-      if (fs.existsSync(binJs)) {
-        return {
-          command: process.execPath,
-          args: [binJs, 'dev', this.srcDir, '--port', String(this.port), '--host', this.host]
-        }
-      }
-      throw new Error('local vitepress bin not found')
-    } catch {
-      // 回退 npx（Windows 需 npx.cmd，由 spawnSafe 决定是否经 shell 执行）
-      const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+  private pickCommand(): { command: string; args: string[] } | { error: string } {
+    // 只调用项目根 node_modules 里的 vitepress；缺失时不回退 npx（会静默拉最新版，与项目锁定版本不一致）
+    const pkgJson = path.join(path.resolve(this.root), 'node_modules', 'vitepress', 'package.json')
+    const binJs = path.join(path.dirname(pkgJson), 'bin', 'vitepress.js')
+    if (fs.existsSync(pkgJson) && fs.existsSync(binJs)) {
       return {
-        command: npx,
-        args: ['vitepress', 'dev', this.srcDir, '--port', String(this.port), '--host', this.host]
+        command: process.execPath,
+        args: [binJs, 'dev', this.srcDir, '--port', String(this.port), '--host', this.host]
       }
     }
+    return { error: PROJECT_DEPS_MISSING_MESSAGE }
   }
 }

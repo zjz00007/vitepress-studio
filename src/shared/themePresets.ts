@@ -75,8 +75,11 @@ export function effectiveBrand(theme: StudioThemeConfig | undefined | null): The
   return presetById(theme.preset)?.brand ?? null
 }
 
-/** VitePress 官方默认主色（preset=default 且未手改时生效），前后端同源 */
-export const OFFICIAL_BRAND: ThemeBrand = { light: '#3c8772', dark: '#41b883' }
+/**
+ * VitePress 官方默认主色：即默认主题的 --vp-c-indigo-1（亮 #3451b2 / 暗 #a8b1ff）。
+ * preset=default 时不覆盖任何颜色，前端用的就是这两个值，预览/theme-color 必须同源。
+ */
+export const OFFICIAL_BRAND: ThemeBrand = { light: '#3451b2', dark: '#a8b1ff' }
 
 /** 实际生效主色：手动 brand > 预设 brand > 官方默认（永不为 null，供 theme-color 等派生取色） */
 export function resolvedBrand(theme: StudioThemeConfig | undefined | null): ThemeBrand {

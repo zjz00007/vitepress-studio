@@ -43,7 +43,7 @@ const host = ref<HTMLDivElement | null>(null)
 let vditor: Vditor | null = null
 let ready = false
 
-// ---------- 工具栏（对齐参考站：常用语法 + 图片上传 + 公式/Mermaid） ----------
+// ---------- 工具栏（对齐参考站：常用语法 + 图片上传） ----------
 
 // 工具栏只保留 Vditor 内置按钮；末尾的 分隔线/行内公式/公式块/Mermaid 已移除（懂的人直接写语法或粘贴）
 const toolbar: string[] = [

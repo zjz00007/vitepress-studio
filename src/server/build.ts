@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { StringDecoder } from 'node:string_decoder'
+import { PROJECT_DEPS_MISSING_MESSAGE } from './projectDeps.js'
 import { childEnv, spawnSafe } from './shell.js'
 import type { BuildStats, BuildStatusResponse, SmokeResult } from '../shared/types.js'
 
@@ -16,7 +16,7 @@ const MAX_LOG_LINES = 400
  * 生产构建调度器。
  * - 合并捕获 stdout 与 stderr（VitePress 正常输出写入 stderr）
  * - 以退出码作为成功 / 失败的唯一判断依据
- * - Windows 回退 npx.cmd 时经 shell 执行（单字符串形式，规避 DEP0190 弃用警告）
+ * - 只调用项目根 node_modules 里的 vitepress，缺失时明确失败（不回退 npx 拉最新版）
  */
 export class BuildScheduler {
   private child: ChildProcess | null = null
@@ -62,11 +62,18 @@ export class BuildScheduler {
     this.exitCode = null
     this.stats = null
 
-    const { command, args } = this.pickCommand()
+    const picked = this.pickCommand()
+    if ('error' in picked) {
+      this.logs.push(picked.error)
+      this.finishedAt = new Date().toISOString()
+      this.lastResult = false
+      this.exitCode = null
+      return this.status()
+    }
+    const { command, args } = picked
     let child: ChildProcess
     try {
-      // spawnSafe：Windows 的 npx.cmd 经 shell 执行（单字符串形式，规避 DEP0190），
-      // 本地 node 直调保持 args 数组 + shell:false
+      // 本地 node 直调保持 args 数组 + shell:false，带空格的 node 路径不会被截断
       child = spawnSafe(command, args, {
         cwd: this.root,
         env: childEnv(),
@@ -176,20 +183,14 @@ export class BuildScheduler {
     })
   }
 
-  private pickCommand(): { command: string; args: string[] } {
-    try {
-      const req = createRequire(path.join(this.root, 'package.json'))
-      const pkgJson = req.resolve('vitepress/package.json') as string
-      const binJs = path.join(path.dirname(pkgJson), 'bin', 'vitepress.js')
-      if (fs.existsSync(binJs)) {
-        return { command: process.execPath, args: [binJs, 'build', this.srcDir] }
-      }
-      throw new Error('local vitepress bin not found')
-    } catch {
-      // 本地没装 vitepress 时回退 npx；Windows 上 npx 是 npx.cmd，由 spawnSafe 决定是否经 shell
-      const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
-      return { command: npx, args: ['vitepress', 'build', this.srcDir] }
+  private pickCommand(): { command: string; args: string[] } | { error: string } {
+    // 只调用项目根 node_modules 里的 vitepress；缺失时不回退 npx（避免静默拉取最新版）
+    const pkgJson = path.join(path.resolve(this.root), 'node_modules', 'vitepress', 'package.json')
+    const binJs = path.join(path.dirname(pkgJson), 'bin', 'vitepress.js')
+    if (fs.existsSync(pkgJson) && fs.existsSync(binJs)) {
+      return { command: process.execPath, args: [binJs, 'build', this.srcDir] }
     }
+    return { error: PROJECT_DEPS_MISSING_MESSAGE }
   }
 
   /** 构建完成后统计：页面数、总大小、各扩展名占比 */

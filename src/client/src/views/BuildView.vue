@@ -95,7 +95,7 @@ function extColor(i: number): string {
         </div>
         <div class="hint">退出码 {{ status?.exitCode ?? '—' }}</div>
         <div v-if="failed" class="hint" style="color: var(--error)">
-          构建失败：请查看下方日志，常见原因是失效链接、Frontmatter 语法或主题配置错误。
+          构建失败：请查看下方日志，常见原因是项目依赖未安装、失效链接、Frontmatter 语法或主题配置错误。
         </div>
         <div class="row mt16 row-wrap">
           <NButton size="small" type="primary" :loading="building" :disabled="running" @click="startBuild">

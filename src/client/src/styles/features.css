@@ -150,3 +150,6 @@
   .beian-preview { margin-left: 0; }
   .ad-item-grid { grid-template-columns: 1fr; }
 }
+
+/* 功能面板按需加载时的占位（延迟 120ms 内不显示，避免快网闪烁） */
+.panel-loading { display: flex; justify-content: center; padding: 40px 0; }

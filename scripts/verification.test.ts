@@ -258,6 +258,45 @@ await ok('服务重启把 running/queued 降级为 interrupted', async () => {
   second.dispose()
 })
 
+await ok('启动时 resumeInterrupted 自动重新排队上次中断的验证', async () => {
+  const { root, vpDir, srcDir } = tempProject()
+  const build1 = new FakeBuild()
+  const first = new VerificationCenter({
+    root,
+    srcDirAbs: srcDir,
+    vitepressDir: vpDir,
+    build: build1 as never,
+    debounceMs: 1,
+    maxDebounceMs: 10,
+    timeoutMs: 100
+  })
+  first.commit({ config: { title: 'crash' }, reason: 'config', backupId: 'b1' })
+  await sleep(20)
+  first.dispose()
+
+  const build2 = new FakeBuild()
+  const second = new VerificationCenter({
+    root,
+    srcDirAbs: srcDir,
+    vitepressDir: vpDir,
+    build: build2 as never,
+    debounceMs: 1,
+    maxDebounceMs: 10,
+    timeoutMs: 200
+  })
+  assert.equal(second.status().latest?.state, 'interrupted')
+  assert.equal(second.resumeInterrupted(), true)
+  assert.equal(second.status().latest?.reason, 'retry')
+  await sleep(20)
+  assert.equal(build2.starts, 1)
+  build2.finish(true, 0)
+  await sleep(20)
+  assert.equal(second.status().latest?.state, 'passed')
+  // 已通过时不会重复自动重试
+  assert.equal(second.resumeInterrupted(), false)
+  second.dispose()
+})
+
 await ok('快速检查只给提示，不因已有断链阻断保存', () => {
   const { srcDir } = tempProject()
   fs.writeFileSync(path.join(srcDir, 'index.md'), '# home\n')

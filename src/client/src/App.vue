@@ -52,6 +52,7 @@ const BuildView = defineAsyncComponent(() => import('./views/BuildView.vue'))
 const UsersView = defineAsyncComponent(() => import('./views/UsersView.vue'))
 const AuditView = defineAsyncComponent(() => import('./views/AuditView.vue'))
 const DiffPreviewModal = defineAsyncComponent(() => import('./components/DiffPreviewModal.vue'))
+const ProjectDepsModal = defineAsyncComponent(() => import('./components/ProjectDepsModal.vue'))
 const ChangePasswordModal = defineAsyncComponent(() => import('./components/ChangePasswordModal.vue'))
 
 const studio = useStudio()
@@ -194,6 +195,19 @@ const siteTitle = computed(() => String(studio.config.title ?? '') || '未命名
 
 // ---------- 账号 / 菜单权限 ----------
 const menuRole = computed(() => studio.authUser?.role ?? 'admin')
+
+// ---------- 项目依赖未安装提示（老项目缺 node_modules/vitepress） ----------
+const depsModalShow = ref(false)
+const showDepsBanner = computed(
+  () =>
+    studio.loaded &&
+    studio.project?.isVitePressProject === true &&
+    studio.project?.dependenciesReady === false &&
+    menuRole.value === 'admin'
+)
+async function onDepsInstalled(): Promise<void> {
+  await refreshProject()
+}
 /** 只在服务端模式（账号体系）下存在的功能 */
 const SERVER_ONLY_MENU = new Set(['users', 'audit'])
 const visibleMenuGroups = computed(() =>
@@ -258,6 +272,11 @@ async function openPreview(): Promise<void> {
     if (!st.running) {
       message.loading({ content: '正在启动预览服务，首次启动需要几秒钟…', key: 'preview', duration: 0 })
       st = await api.previewStart()
+      if (!st.running) {
+        const reason = st.logs[st.logs.length - 1] || '预览服务启动失败'
+        message.error({ content: reason, key: 'preview', duration: 6000 })
+        return
+      }
       const ready = await waitPreviewReady(st.url, 30000)
       if (!ready) {
         message.warning({ content: '预览服务启动较慢，已打开页面，可稍后手动刷新', key: 'preview', duration: 4000 })
@@ -551,6 +570,15 @@ function goMenu(key: string): void {
         </span>
       </header>
 
+      <!-- 项目依赖未安装提示（仅管理员可触发安装；本地模式恒为管理员） -->
+      <div v-if="showDepsBanner" class="deps-banner" role="alert">
+        <div class="deps-banner-text">
+          <b>项目依赖未安装</b>
+          <span>未在 node_modules 找到 vitepress，预览与构建会失败。请先安装项目依赖。</span>
+        </div>
+        <NButton size="small" type="warning" @click="depsModalShow = true">可视化安装依赖</NButton>
+      </div>
+
       <div class="app-body" :class="{ collapsed }">
         <!-- ===================== 侧栏 ===================== -->
         <aside class="sidebar" :class="{ collapsed }">
@@ -624,6 +652,7 @@ function goMenu(key: string): void {
     </div>
 
     <ChangePasswordModal v-if="studio.authUser" v-model:show="passwordShow" />
+    <ProjectDepsModal v-model:show="depsModalShow" @installed="onDepsInstalled" />
 
     <DiffPreviewModal
       v-model:show="saveFlow.visible"
@@ -641,3 +670,28 @@ function goMenu(key: string): void {
     />
   </NConfigProvider>
 </template>
+
+<style scoped>
+.deps-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: #fff7e6;
+  border-bottom: 1px solid #ffd591;
+  color: #ad4e00;
+  font-size: 13px;
+}
+.deps-banner-text {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.deps-banner-text span {
+  color: #8c5a1f;
+}
+</style>

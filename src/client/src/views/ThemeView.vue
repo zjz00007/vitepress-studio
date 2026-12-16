@@ -92,7 +92,7 @@ function toggleCompose(): void {
 }
 
 // ---------- 配色：预设 + 自定义 ----------
-/** 当前生效色：手动 brand > 预设 brand > 官方默认绿（仅用于预览展示） */
+/** 当前生效色：手动 brand > 预设 brand > 官方默认（仅用于预览展示） */
 const activeBrand = computed(() => resolvedBrand(theme.value))
 const activePresetId = computed<ThemePresetId>(() => theme.value.preset ?? 'default')
 

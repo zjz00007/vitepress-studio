@@ -99,6 +99,26 @@ Studio 在 VitePress 原生之外提供的功能集中在「功能扩展」页�
 - `ignoreDeadLinks` 的正则/函数形式
 - `srcDir` / `outDir` / `cacheDir`（会破坏 Studio 的项目识别与路径解析）
 
+## 工具级设置（媒体存储，不进 studio.config.json）
+
+图片存储（provider / bucket / region / 域名 / 前缀 / 凭证）属于「这台机器 / 这个人」的设置，不是站点配置：
+
+- 非敏感项：`~/.vitepress-studio/settings.json`（Windows: `%USERPROFILE%\.vitepress-studio\settings.json`）
+- 凭证：同目录 `secrets.json`（POSIX 0600；`VP_STUDIO_HOME` 可覆盖目录）
+- 环境变量优先：`VP_STUDIO_MEDIA_PROVIDER` / `VP_STUDIO_MEDIA_SECRET_ID` / `VP_STUDIO_MEDIA_SECRET_KEY` / `VP_STUDIO_MEDIA_SESSION_TOKEN`
+
+腾讯云 COS 模式：
+
+- 在「媒体资源 → 存储设置」选择 COS，填 `bucket` / `region` / 可选 CDN 域名，再填 SecretId / SecretKey，点「保存」后点「测试连接」。对象键前缀（默认 `images`）与临时凭证 SessionToken 不在界面展示，需要时直接写 `settings.json` / `secrets.json` 或用环境变量配置。
+- 上传由 Studio 服务端代理，浏览器不接触凭证，不需要给桶配 CORS 或 STS。
+- `cos-nodejs-sdk-v5` 不在主依赖里；首次使用前在运行 Studio 的项目中执行 `npm i cos-nodejs-sdk-v5`（全局安装 Studio 时则全局安装）。未安装时上传/测试会明确提示。
+- 画廊读取会 302 到自定义域名或 `https://<bucket>.cos.<region>.myqcloud.com/<key>`；桶需允许公共读，或给 CDN 配好回源与访问权限。
+- 删除是直接删除：COS / OSS 对象删除后不可恢复；需要保留历史版本请开启桶版本控制。Studio 的本地 20 份备份不覆盖云端对象。
+- 界面不提供 CDN 图片处理（`imageMogr2` 缩略图 / 转码）开关：`variant()` 未接入任何调用方，已移除。
+- 服务端模式下媒体存储设置/凭证/测试端点仅管理员可用；本地模式没有账号，直接可用。
+
+**不要**把这些键加进 `STUDIO_CONFIG_KEYS` 或 `studio.config.json`：它会被 diff、20 份备份、SSE、hash 和 git 一起带走。下面的「新增配置同步点」只适用于站点配置。
+
 ## 新增配置时的同步点
 
 1. `src/shared/types.ts`：增加类型（前后端唯一真相源）。
@@ -110,6 +130,6 @@ Studio 在 VitePress 原生之外提供的功能集中在「功能扩展」页�
    2. `FEATURE_CONFIG_KEYS` 登记该功能的配置键（`isValidFeatures` 的顶层与逐功能白名单都从这里派生，`Record<FeatureId, …>` 漏登记直接编译失败；嵌套数组条目加到 `FEATURE_ITEM_KEYS`）；
    3. `resolveFeatureState` 补判据（`on` = 开关打开 / `effective` = 真的有可渲染内容），左栏状态点、详情头开关、保存前预检、主题生成判据全用它；
    4. `src/shared/types.ts` 的 `StudioFeatures` 加字段；
-   5. 面板：在 `src/client/src/components/features/` 新建 `XxxPanel.vue`（未启用时只给「启用后可配置」说明；启用判据用 `composables/featureState.ts` 的 `useFeatureOn` / `useCarrierAvailable`，**不要**自己读 `enabled`），并在 `FeaturesView.vue` 的 `PANEL_COMPONENTS: Record<FeatureId, Component>` 里加一行——漏登记会**编译失败**，`scripts/features.test.ts` 另查面板文件存在与判据来源；
-   6. 载体侧补实现：生成态主题 → `src/server/theme.ts` 加一条 `THEME_WIDGETS`（组件源码 + 布局插槽 + 模板行）和一条 `THEME_DATA_BUILDERS`（`theme-data.mjs` 的数据段），并把 id 加进 `THEME_CARRIED_FEATURES`；托管运行时 → `src/server/managed.ts` 的钩子 + `shared/features.ts` 的 `RUNTIME_SWITCH_PATHS` 加开关路径（运行时统一由 `__featureOn` 判断），并 bump `FEATURES_RUNTIME_MARKER`。
+   5. 面板：在 `src/client/src/components/features/` 新建 `XxxPanel.vue`（未启用时只给「启用后可配置」说明；启用判据用 `composables/featureState.ts` 的 `useFeatureOn` / `useCarrierAvailable`，**不要**自己读 `enabled`），并在 `FeaturesView.vue` 的 `PANEL_COMPONENTS: Record<FeatureId, Component>` 里加一行（用 `asyncPanel(() => import(...))` 异步引入）——漏登记会**编译失败**，`scripts/features.test.ts` 另查面板文件存在、判据来源与异步引入；
+   6. 载体侧补实现：生成态主题 → `src/server/theme.ts` 加一条 `THEME_WIDGETS`（组件源码 + 布局插槽 + 模板行 + `owners`/`dataKeys`/`subFiles`）和一条 `THEME_DATA_BUILDERS`（`theme-data.mjs` 的数据段），`owners` 里任一功能 `effective` 才生成/进布局，`dataKeys` 决定数据字段；托管运行时 → `src/server/managed.ts` 的钩子 + `shared/features.ts` 的 `RUNTIME_SWITCH_PATHS` 加开关路径（运行时统一由 `__featureOn` 判断），并 bump `FEATURES_RUNTIME_MARKER`。
 6. 执行 `npm run build`，再用 `node bin/vp-studio.mjs --cwd ..\demo-docs --no-open` 做冒烟验证。

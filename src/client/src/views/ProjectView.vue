@@ -383,6 +383,14 @@ function diffValue(v: unknown): string {
               <td>VitePress</td>
               <td>{{ studio.project.vitepressVersion ?? '未知' }} <span class="tag green">受支持</span></td>
             </tr>
+            <tr>
+              <td>项目依赖</td>
+              <td>
+                <span class="tag" :class="studio.project.dependenciesReady ? 'green' : 'red'">
+                  {{ studio.project.dependenciesReady ? '已安装' : '未安装' }}
+                </span>
+              </td>
+            </tr>
             <tr><td>包管理器</td><td>{{ studio.project.packageManager }}</td></tr>
             <tr><td>配置文件</td><td class="mono">{{ studio.project.configRelPath ?? '未找到' }}</td></tr>
             <tr>

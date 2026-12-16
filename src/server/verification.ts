@@ -254,6 +254,22 @@ export class VerificationCenter {
     return this.status()
   }
 
+  /**
+   * 启动时调用：上次进程退出时遗留的 latest 被降级为 interrupted，说明那次保存
+   * 的验证还没做完。重新排队验证当前磁盘配置，避免用户重启后一直看到「验证中断」。
+   * 只处理 latest，真实失败 / 超时不自动重试（需要用户看日志决定）。
+   */
+  resumeInterrupted(): boolean {
+    if (this.disposed || this.latest?.state !== 'interrupted') return false
+    try {
+      this.retry()
+      return true
+    } catch {
+      // studio.config.json 读不到等异常：保留 interrupted 记录，不阻塞启动
+      return false
+    }
+  }
+
   status(): VerifyStatusResponse {
     return {
       latest: this.latest,

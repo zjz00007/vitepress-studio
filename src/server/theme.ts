@@ -2,10 +2,11 @@
  * 主题管理（两级能力模型的「生成态」实现）。
  *
  * 原理：项目无自定义主题时（.vitepress/theme/ 不存在或仅含 Studio 生成文件），
- * Studio 按 studio.config.json 的 theme 字段生成主题文件全集：
+ * Studio 按 studio.config.json 的 theme/features 生成当前需要的主题文件：
  *   theme/index.mts（extends DefaultTheme）
- *   + theme/studio/{StudioLayout,StudioHome,HomeBlock,StudioPricing,StudioFooter,StudioAds}.vue
- *   + theme/studio/theme-data.mjs（config.features 中页脚/区块/价格方案/广告派生的纯数据）
+ *   + theme/studio/StudioLayout.vue（只 import 当前 effective 的部件）
+ *   + theme/studio/{StudioHome,HomeBlock,StudioPricing,StudioFooter,StudioAds}.vue（按需）
+ *   + theme/studio/theme-data.mjs（只含当前部件需要的数据字段）
  *   + theme/studio/palette.css（buildPaletteCss 派生的色阶）
  *   + theme/studio/studio.css（区块/价格方案/页脚静态样式）
  *   + .vitepress/theme-user.ts（播种的用户扩展钩子，主题生成时创建、内容归用户所有，永不覆盖）
@@ -613,18 +614,11 @@ const STUDIO_CSS = (
   color: var(--vp-c-bg);
   box-shadow: 0 12px 26px -14px var(--vp-c-brand-1);
 }
-.studio-cta-btn--brand::after {
-  content: "→";
-  margin-left: 8px;
-  font-weight: 400;
-  transition: transform 0.2s;
-}
 .studio-cta-btn--brand:hover {
   background-color: var(--vp-c-brand-2);
   border-color: var(--vp-c-brand-2);
   color: var(--vp-c-bg);
 }
-.studio-cta-btn--brand:hover::after { transform: translateX(3px); }
 .studio-cta-btn:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
 
 /* 卡片组：列数跟随条目数（2/3/4），与官方 features 同一断点节奏 */
@@ -689,13 +683,6 @@ const STUDIO_CSS = (
   letter-spacing: 0.08em;
   color: var(--vp-c-brand-1);
   margin-bottom: 6px;
-}
-.studio-card-index::after {
-  content: "";
-  width: 18px;
-  height: 1px;
-  background: currentColor;
-  opacity: 0.35;
 }
 .studio-card-title {
   font-size: 16px;
@@ -999,36 +986,43 @@ a.studio-plan-action:focus-visible { outline: 2px solid var(--vp-c-brand-1); out
 
 /* ---------- Studio 自定义广告位（#aside-ads-before，原生 Carbon Ads 在其下方） ---------- */
 /* 单列铺满 aside 宽度：两列时每张卡太窄，图片缩成一团看不清 */
-.studio-ads { margin-bottom: 16px; }
-.studio-ads-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.studio-ads { margin-top: 8px; margin-bottom: 16px; }
+.studio-ads-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .studio-ad-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  justify-content: center;
   min-width: 0;
-  padding: 8px;
-  border: 1px solid var(--vp-c-divider);
+  border: 2px solid var(--vp-c-bg-soft);
   border-radius: 7px;
   background: var(--vp-c-bg-soft);
   color: var(--vp-c-text-1);
   text-decoration: none;
   transition: border-color 0.2s, background-color 0.2s;
 }
-a.studio-ad-card:hover { border-color: var(--vp-c-brand-1); background: var(--vp-c-bg); }
+.studio-ad-card:hover { border-color: var(--vp-c-brand-1); background: var(--vp-c-bg); }
 a.studio-ad-card:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
 .studio-ad-image { display: block; width: 100%; max-height: 96px; object-fit: contain; border-radius: 5px; }
 .studio-ad-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .studio-ad-title { font-size: 12px; font-weight: 600; line-height: 1.45; color: var(--vp-c-text-1); }
 .studio-ad-desc { font-size: 11px; line-height: 1.5; color: var(--vp-c-text-2); }
-@media (prefers-reduced-motion: reduce) { a.studio-ad-card { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .studio-ad-card { transition: none; } }
 `
 )
 
 /**
+ * theme-data.mjs 的数据段键。
+ * 键即生成 JSON 的字段顺序（footer / homeBlocks / homeOrder / pricing / ads）；
+ * 新增一个页面内容功能时，在这里加一个 builder，并在 THEME_WIDGETS 的 dataKeys 里登记。
+ */
+type ThemeDataKey = 'footer' | 'homeBlocks' | 'homeOrder' | 'pricing' | 'ads'
+
+/**
  * 生成态主题的「布局部件」登记表。
  * 新增一个页面内容类功能只需要加一条：组件源码 + 布局插槽 + 模板行。
- * StudioLayout.vue、落盘文件清单（addLayoutFiles）都从这里派生，
+ * StudioLayout.vue、落盘文件清单（addLayoutFiles）与 theme-data 字段都从这里派生，
  * 不再需要同时改「常量 + 落盘列表 + 布局 import + 布局插槽」四处（漏一处就静默不渲染）。
  */
 interface ThemeWidget {
@@ -1044,6 +1038,12 @@ interface ThemeWidget {
   line: string
   /** 插槽前的说明注释（可选） */
   note?: string
+  /** 由哪些 feature 驱动：任一 effective 才生成/进入布局 */
+  owners: readonly FeatureId[]
+  /** 该部件渲染需要的数据字段（theme-data.mjs 只输出这些键） */
+  dataKeys: readonly ThemeDataKey[]
+  /** 由该部件自己 import 的子组件（不在插槽登记表里），随部件一起落盘 */
+  subFiles?: ReadonlyArray<{ file: string; content: string }>
 }
 
 const THEME_WIDGETS: readonly ThemeWidget[] = [
@@ -1053,7 +1053,13 @@ const THEME_WIDGETS: readonly ThemeWidget[] = [
     importName: 'StudioHome',
     slot: 'home-features-after',
     line: '<StudioHome :order="themeData.homeOrder" :blocks="themeData.homeBlocks" :pricing="themeData.pricing" />',
-    note: '首页区块按 features.homeOrder 排序（CTA / 卡片组 / 图片墙 / 价格方案）'
+    note: '首页区块按 features.homeOrder 排序（CTA / 卡片组 / 图片墙 / 价格方案）',
+    owners: ['homeBlocks', 'pricing'],
+    dataKeys: ['homeBlocks', 'homeOrder', 'pricing'],
+    subFiles: [
+      { file: 'HomeBlock.vue', content: HOME_BLOCK_VUE },
+      { file: 'StudioPricing.vue', content: STUDIO_PRICING_VUE }
+    ]
   },
   {
     file: 'StudioAds.vue',
@@ -1061,7 +1067,9 @@ const THEME_WIDGETS: readonly ThemeWidget[] = [
     importName: 'StudioAds',
     slot: 'aside-ads-before',
     line: '<StudioAds :items="themeData.ads" />',
-    note: '自定义广告位在原生 Carbon Ads 卡片之前（VPDocAside 的 #aside-ads-before 插槽）'
+    note: '自定义广告位在原生 Carbon Ads 卡片之前（VPDocAside 的 #aside-ads-before 插槽）',
+    owners: ['ads'],
+    dataKeys: ['ads']
   },
   {
     file: 'StudioFooter.vue',
@@ -1069,9 +1077,18 @@ const THEME_WIDGETS: readonly ThemeWidget[] = [
     importName: 'StudioFooter',
     slot: 'layout-bottom',
     line: '<StudioFooter v-if="themeData.footer && frontmatter.layout === \'home\'" :footer="themeData.footer" />',
-    note: '文档页带侧边栏时官方页脚本就隐藏，Studio 富页脚也只在首页出现'
+    note: '文档页带侧边栏时官方页脚本就隐藏，Studio 富页脚也只在首页出现',
+    owners: ['footer'],
+    dataKeys: ['footer']
   }
 ]
+
+/** 只有真正 effective 的部件才进入生成主题（关闭的功能不再给每个页面发 JS） */
+function activeThemeWidgets(config: StudioConfig): ThemeWidget[] {
+  return THEME_WIDGETS.filter((w) =>
+    w.owners.some((id) => resolveFeatureState(config, id).effective)
+  )
+}
 
 /** 由部件登记表生成 StudioLayout.vue（import / 插槽 / 注释都在这里拼装） */
 function buildStudioLayoutVue(widgets: readonly ThemeWidget[]): string {
@@ -1112,8 +1129,6 @@ ${blocks}
 </template>
 `
 }
-
-const STUDIO_LAYOUT_VUE = buildStudioLayoutVue(THEME_WIDGETS)
 
 /**
  * 用户扩展钩子文件名（theme 目录之外，detectThemeState 不扫描 → 不影响两级门控）。
@@ -1240,10 +1255,8 @@ function buildComposeEntryContent(
 
 /**
  * theme-data.mjs 的数据段。
- * 键即生成 JSON 的字段顺序（footer / homeBlocks / homeOrder / pricing / ads）；
- * 新增一个页面内容功能时，在这里加一个 builder，布局部件见 THEME_WIDGETS。
+ * 只输出当前 active 部件需要的字段：只开广告位时不再把页脚 / 首页区块 / 价格方案数据一起带上。
  */
-type ThemeDataKey = 'footer' | 'homeBlocks' | 'homeOrder' | 'pricing' | 'ads'
 const THEME_DATA_BUILDERS: Record<ThemeDataKey, (config: StudioConfig) => unknown> = {
   footer: (config) => {
     const footer = config.features?.footer
@@ -1306,9 +1319,12 @@ const THEME_DATA_BUILDERS: Record<ThemeDataKey, (config: StudioConfig) => unknow
   }
 }
 
-function buildThemeDataContent(config: StudioConfig): string {
+function buildThemeDataContent(config: StudioConfig, widgets: readonly ThemeWidget[]): string {
+  const wanted = new Set(widgets.flatMap((w) => w.dataKeys))
   const data = Object.fromEntries(
-    (Object.keys(THEME_DATA_BUILDERS) as ThemeDataKey[]).map((key) => [key, THEME_DATA_BUILDERS[key](config)])
+    (Object.keys(THEME_DATA_BUILDERS) as ThemeDataKey[])
+      .filter((key) => wanted.has(key))
+      .map((key) => [key, THEME_DATA_BUILDERS[key](config)])
   )
   return `${comment('.mjs')}\nexport default ${JSON.stringify(data, null, 2)}\n`
 }
@@ -1319,20 +1335,12 @@ function customCssOf(config: StudioConfig): string {
   return typeof css === 'string' && css.trim() !== '' ? css : ''
 }
 
-/**
- * 生成态主题里「由 features 承载」的页面内容功能。
- * 四者都可以用 effective：footer / homeBlocks 的 effective 恒等于 on，
- * pricing / ads 则要求真有可渲染内容。新增页面内容功能时把它加进这个数组即可，
- * 布局/数据的生成条件会自动跟上（不用再逐个补布尔量）。
- */
-const THEME_CARRIED_FEATURES: readonly FeatureId[] = ['footer', 'homeBlocks', 'pricing', 'ads']
-
-/** features 中「生成态主题文件需承载」的内容是否存在 */
-function hasThemeContent(config: StudioConfig): boolean {
+/** features 中「生成态主题文件需承载」的内容是否存在（needLayout 已由 activeThemeWidgets 判定） */
+function hasThemeContent(config: StudioConfig, needLayout: boolean): boolean {
   const theme = config.theme
   if (customCssOf(config)) return true
   if (theme && effectiveBrand(theme)) return true
-  return THEME_CARRIED_FEATURES.some((id) => resolveFeatureState(config, id).effective)
+  return needLayout
 }
 
 /**
@@ -1343,8 +1351,10 @@ export function planThemeFiles(vitepressDir: string, config: StudioConfig): Them
   const state = detectThemeState(vitepressDir)
   // 只有页脚会触发「隐藏原生页脚」，其余三个只决定要不要生成本地布局
   const footerEnabled = resolveFeatureState(config, 'footer').effective
-  const themeActive = hasThemeContent(config)
-  const needLayout = THEME_CARRIED_FEATURES.some((id) => resolveFeatureState(config, id).effective)
+  // 只生成 effective 的部件：关闭的功能不再给每个页面发组件与数据
+  const activeWidgets = activeThemeWidgets(config)
+  const needLayout = activeWidgets.length > 0
+  const themeActive = hasThemeContent(config, needLayout)
   // 只有确实会生成本地布局时才隐藏原生页脚：custom 未融合时只注入配色，不能把用户页脚隐藏掉
   const layoutWillRender = state !== 'custom' || (config.theme?.compose === true && themeActive)
   const palette = buildPaletteCss(config.theme, { hideNativeFooter: footerEnabled && layoutWillRender })
@@ -1353,15 +1363,16 @@ export function planThemeFiles(vitepressDir: string, config: StudioConfig): Them
   // custom 非融合态没有生成入口：配色与自定义 CSS 都经托管运行时注入 head（同一 style 标签）
   const injected = [palette, customCss].filter(Boolean).join('\n\n')
 
-  const addLayoutFiles = (files: Map<string, string>): void => {
+  const addLayoutFiles = (files: Map<string, string>, widgets: readonly ThemeWidget[]): void => {
     files.set('theme/studio/studio.css', STUDIO_CSS)
-    files.set('theme/studio/theme-data.mjs', buildThemeDataContent(config))
-    // 组件文件来自 THEME_WIDGETS：布局里用到的部件与落盘清单天然一致
-    files.set('theme/studio/StudioLayout.vue', STUDIO_LAYOUT_VUE)
-    // StudioHome 的子组件：不在插槽登记表里（由 StudioHome 自己 import），单独落盘
-    files.set('theme/studio/HomeBlock.vue', HOME_BLOCK_VUE)
-    files.set('theme/studio/StudioPricing.vue', STUDIO_PRICING_VUE)
-    for (const w of THEME_WIDGETS) files.set(`theme/studio/${w.file}`, w.content)
+    files.set('theme/studio/theme-data.mjs', buildThemeDataContent(config, widgets))
+    // 布局只 import 当前 active 的部件；未启用功能的组件文件不落盘
+    files.set('theme/studio/StudioLayout.vue', buildStudioLayoutVue(widgets))
+    for (const w of widgets) {
+      files.set(`theme/studio/${w.file}`, w.content)
+      // StudioHome 等部件的子组件（由部件自己 import），随部件一起落盘
+      for (const sub of w.subFiles ?? []) files.set(`theme/studio/${sub.file}`, sub.content)
+    }
   }
 
   if (state === 'custom') {
@@ -1383,7 +1394,7 @@ export function planThemeFiles(vitepressDir: string, config: StudioConfig): Them
         if (!findUserExt(vitepressDir)) files.set('theme-user.ts', buildUserExtSeed())
         if (paletteExists) files.set('theme/studio/palette.css', `${comment('.css')}\n${palette}`)
         if (customCssExists) files.set('theme/studio/custom.css', `${comment('.css')}\n${customCss}`)
-        if (needLayout) addLayoutFiles(files)
+        if (needLayout) addLayoutFiles(files, activeWidgets)
         return { files, injectCss: null }
       }
       return {
@@ -1406,7 +1417,7 @@ export function planThemeFiles(vitepressDir: string, config: StudioConfig): Them
     if (!findUserExt(vitepressDir)) files.set('theme-user.ts', buildUserExtSeed())
     if (paletteExists) files.set('theme/studio/palette.css', `${comment('.css')}\n${palette}`)
     if (customCssExists) files.set('theme/studio/custom.css', `${comment('.css')}\n${customCss}`)
-    if (needLayout) addLayoutFiles(files)
+    if (needLayout) addLayoutFiles(files, activeWidgets)
   }
   return { files, injectCss: null }
 }

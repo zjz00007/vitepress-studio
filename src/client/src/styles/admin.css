@@ -585,6 +585,7 @@ button:focus-visible,
 }
 .gallery-ops {
   display: flex;
+  justify-content: space-between;
   gap: 6px;
 }
 .gallery--compact {
@@ -885,6 +886,10 @@ button:focus-visible,
   gap: 6px;
   justify-content: flex-end;
   align-items: center;
+}
+/* 占位：栏目页没有「更多」菜单，用同尺寸不可见按钮占住位置，保证各行「编辑」纵向对齐 */
+.ops .ops-placeholder {
+  visibility: hidden;
 }
 .link {
   color: var(--primary-active);

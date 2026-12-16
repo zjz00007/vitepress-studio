@@ -80,7 +80,10 @@ const label = computed(() => {
 const tooltip = computed(() => {
   const rec = latest.value
   if (!rec) return '最近一次保存尚未验证'
-  if (rec.state === 'failed' || rec.state === 'timeout' || rec.state === 'interrupted') {
+  if (rec.state === 'interrupted') {
+    return '上次验证被中断（服务重启或进程退出），点击查看详情并重新验证'
+  }
+  if (rec.state === 'failed' || rec.state === 'timeout') {
     return '后台构建验证失败，点击查看日志并回滚'
   }
   if (rec.state === 'passed') return `最近一次保存已验证通过（${formatTime(rec.finishedAt)}）`
@@ -113,7 +116,10 @@ watch(
     if ((state === 'failed' || state === 'timeout' || state === 'interrupted') && lastAlertedId !== rec.id) {
       lastAlertedId = rec.id
       message.error({
-        content: '最近一次保存的构建验证失败。点顶栏「验证失败」查看日志，可回滚到本次保存前。',
+        content:
+          state === 'interrupted'
+            ? '最近一次保存的验证被中断（服务重启或进程退出）。点顶栏「验证中断」可重新验证。'
+            : '最近一次保存的构建验证失败。点顶栏「验证失败」查看日志，可回滚到本次保存前。',
         duration: 10000
       })
     }
@@ -286,7 +292,12 @@ onBeforeUnmount(() => {
         <span class="meta">开始：{{ formatTime(selected.startedAt) }}</span>
         <span class="meta">结束：{{ formatTime(selected.finishedAt) }}</span>
         <span v-if="selected.durationMs != null" class="meta">耗时：{{ formatDuration(selected.durationMs) }}</span>
-        <span v-if="!selected.buildRan" class="meta">构建输入未变化，复用上次通过结果</span>
+        <span v-if="selected.state === 'passed' && !selected.buildRan" class="meta">
+          构建输入未变化，复用上次通过结果
+        </span>
+        <span v-if="selected.state === 'interrupted'" class="meta">
+          服务重启或进程退出，本次验证未完成（未执行构建）
+        </span>
         <span v-if="selected.supersededBy" class="meta">已被第 {{ selected.supersededBy }} 次提交取代</span>
       </div>
 
@@ -298,7 +309,15 @@ onBeforeUnmount(() => {
       <div v-if="selected.logTail.length" class="log-title">构建日志（最后 {{ selected.logTail.length }} 行）</div>
       <pre v-if="selected.logTail.length" class="verify-log">{{ selected.logTail.join('\n') }}</pre>
       <div v-else class="empty-log">
-        {{ selected.state === 'passed' ? '构建通过，没有错误日志。' : '暂无日志。' }}
+        {{
+          selected.state === 'passed'
+            ? selected.buildRan
+              ? '构建通过，没有错误日志。'
+              : '构建输入与上次通过时一致，本次未重新运行构建。'
+            : selected.state === 'interrupted'
+              ? '验证被中断（服务重启或进程退出），没有构建日志。可点击「重新验证」。'
+              : '暂无日志。'
+        }}
       </div>
 
       <div v-if="studio.verificationHistory.length > 1" class="history">

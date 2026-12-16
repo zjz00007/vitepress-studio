@@ -425,6 +425,8 @@ export interface ProjectInfo {
   /** 原生配置文件相对路径（相对项目根），不存在为 null */
   configRelPath: string | null
   vitepressVersion: string | null
+  /** 项目根 node_modules 已安装 vitepress（预览 / 构建所需项目依赖是否就绪） */
+  dependenciesReady: boolean
   packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun' | 'unknown'
   /** config.mts 是否已注入 studio 合并入口 */
   injected: boolean
@@ -724,6 +726,143 @@ export interface ImageListResponse {
 export interface ImageDeleteRequest {
   /** 相对 srcDir 的 POSIX 路径，如 public/images/content/foo.png */
   path: string
+}
+
+// ---------- 媒体存储设置（工具级，不是站点配置） ----------
+
+/** 云存储后端；每个后端各自保存配置与凭证，切换时不会互相串值 */
+export type MediaCloudProviderId = 'cos' | 'oss'
+
+/** 图片存储后端；local = 项目 public/images，cos = 腾讯云 COS，oss = 阿里云 OSS（云端均由服务端代理上传） */
+export type MediaProviderId = 'local' | MediaCloudProviderId
+
+export interface MediaSecretState {
+  /** 是否已配置可用的凭证（secretId + secretKey 都在） */
+  configured: boolean
+  /** 脱敏后的 secretId，绝不返回明文 */
+  secretId: string | null
+  /** 是否配置了临时凭证 token（只返回布尔值，不返回内容） */
+  sessionToken: boolean
+  source: 'env' | 'file' | 'none'
+}
+
+/** 单个云存储后端已保存的非敏感配置 */
+export interface MediaProviderSettingsView {
+  bucket: string | null
+  region: string | null
+  domain: string | null
+  prefix: string | null
+}
+
+/** GET /api/media/settings 的响应（只含非敏感字段 + 脱敏凭证状态） */
+export interface MediaSettingsView {
+  provider: MediaProviderId
+  /** provider 的生效来源：环境变量 / 用户设置文件 / 默认本地 */
+  providerSource: 'env' | 'file' | 'default'
+  bucket: string | null
+  region: string | null
+  domain: string | null
+  prefix: string | null
+  /** 每个云后端各自的配置；未配置的后端字段为 null，切换表单时不会继承其它后端 */
+  providers: Record<MediaCloudProviderId, MediaProviderSettingsView>
+  /** 当前生效后端的脱敏凭证状态（兼容旧调用方） */
+  secret: MediaSecretState
+  /** 每个云后端各自的脱敏凭证状态 */
+  secrets: Record<MediaCloudProviderId, MediaSecretState>
+}
+
+/** 保存媒体存储的非敏感设置；字段缺省 = 保持原值，空串 = 清除 */
+export interface MediaSettingsUpdateRequest {
+  provider?: MediaProviderId
+  bucket?: string | null
+  region?: string | null
+  domain?: string | null
+  prefix?: string | null
+}
+
+/** 保存媒体凭证；字段缺省 = 保持原值，空串 = 清除该字段 */
+export interface MediaSecretsUpdateRequest {
+  /** 目标后端；缺省时写入当前生效后端 */
+  provider?: MediaCloudProviderId
+  secretId?: string
+  secretKey?: string
+  sessionToken?: string
+}
+
+/** 清除媒体凭证；缺省 provider 时清除全部后端 */
+export interface MediaSecretsClearRequest {
+  provider?: MediaCloudProviderId
+}
+
+/** 存储连通性测试结果（test 不抛异常，失败信息直接给 UI） */
+export interface MediaTestResult {
+  ok: boolean
+  provider: MediaProviderId
+  message: string
+  /** 额外诊断信息（如探测对象 key / 端点），便于排查 */
+  detail?: string
+}
+
+// ---------- 可选依赖可视化安装（云存储 SDK，工具级） ----------
+
+/** 可选依赖 id 与存储后端同名：cos → cos-nodejs-sdk-v5，oss → ali-oss */
+export type OptionalDependencyId = 'cos' | 'oss'
+
+export interface OptionalDependencyInfo {
+  id: OptionalDependencyId
+  packageName: string
+  label: string
+  /** 当前 Studio 进程能否解析到该依赖 */
+  installed: boolean
+  /** 解析位置：随 Studio 安装 / 站点项目 node_modules / Studio 用户目录 deps */
+  location: 'studio' | 'project' | 'home' | null
+  version: string | null
+  installing: boolean
+  /** 本次进程内最近一次可视化安装结果 */
+  lastResult: 'ok' | 'failed' | null
+  lastError: string | null
+}
+
+export interface DependencyInstallStatus {
+  running: boolean
+  id: OptionalDependencyId | null
+  logs: string[]
+  commands: string[]
+  result: boolean | null
+  error: string | null
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export interface DependencyStatusResponse {
+  deps: OptionalDependencyInfo[]
+  install: DependencyInstallStatus
+}
+
+export interface DependencyInstallRequest {
+  id: OptionalDependencyId
+}
+
+// ---------- 项目依赖可视化安装（老项目缺 node_modules/vitepress 时） ----------
+
+export type ProjectPackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun'
+
+export interface ProjectDepsStatusResponse {
+  /** 项目根已能解析到 vitepress（node_modules/vitepress/package.json） */
+  installed: boolean
+  /** package.json 是否声明了 vitepress 依赖（否则 install 前直接报可读错误） */
+  declared: boolean
+  /** 按 lockfile / packageManager 字段推断的包管理器（实际执行若回退见日志） */
+  packageManager: ProjectPackageManager
+  /** 预计执行的安装命令（界面确认区展示） */
+  command: string
+  running: boolean
+  logs: string[]
+  commands: string[]
+  result: boolean | null
+  error: string | null
+  startedAt: string | null
+  finishedAt: string | null
 }
 
 export type SidebarSortRule = 'filename' | 'number-prefix' | 'created'

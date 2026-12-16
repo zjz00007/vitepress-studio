@@ -185,6 +185,17 @@ ok('isValidFeatures：非法结构拒绝', () => {
   assert.ok(!isValidFeatures({ homeOrder: ['cta', 'cards', 'gallery', 'pricing', 'cta'] }))
 })
 
+ok('isValidFeatures：拒绝内联 base64 大图（配置只存路径）', () => {
+  const big = 'data:image/png;base64,' + 'A'.repeat(5000)
+  // 任何位置的大图都拒绝：它会进 diff / 20 份备份 / SSE
+  assert.ok(!isValidFeatures({ ads: { items: [{ image: big }] } }))
+  assert.ok(!isValidFeatures({ footer: { logo: big } }))
+  assert.ok(!isValidFeatures({ homeBlocks: [{ type: 'gallery', items: [{ image: big }] }] }))
+  // 4KB 以下的小图标放行（兼容历史数据）
+  const small = 'data:image/png;base64,' + 'A'.repeat(200)
+  assert.ok(isValidFeatures({ ads: { items: [{ image: small }] } }))
+})
+
 // ---------- 文件规划状态机（临时目录） ----------
 
 function mkTmp(): { root: string; vpDir: string } {
@@ -482,22 +493,38 @@ ok('planThemeFiles：仅广告位也生成布局，卡片经 #aside-ads-before �
     const keys = [...plan.files.keys()]
     assert.ok(keys.includes('theme/studio/StudioLayout.vue'))
     assert.ok(keys.includes('theme/studio/StudioAds.vue'))
+    // 关闭的部件不落盘：只开广告位时不能带上首页 / 页脚
+    assert.ok(!keys.includes('theme/studio/StudioHome.vue'), '未启用首页区块时不应生成 StudioHome')
+    assert.ok(!keys.includes('theme/studio/HomeBlock.vue'), '未启用首页区块时不应生成 HomeBlock')
+    assert.ok(!keys.includes('theme/studio/StudioPricing.vue'), '未启用价格方案时不应生成 StudioPricing')
+    assert.ok(!keys.includes('theme/studio/StudioFooter.vue'), '未启用页脚时不应生成 StudioFooter')
     const layout = plan.files.get('theme/studio/StudioLayout.vue')!
     assert.ok(layout.includes('#aside-ads-before'), '自定义广告必须在原生 Carbon Ads 之前')
     assert.ok(layout.includes('<StudioAds :items="themeData.ads" />'))
+    assert.ok(!layout.includes('StudioHome'), '布局不应 import 未启用的首页部件')
+    assert.ok(!layout.includes('StudioFooter'), '布局不应 import 未启用的页脚部件')
+    assert.ok(!layout.includes('useData'), '无页脚时不应引入 useData')
     const adsVue = plan.files.get('theme/studio/StudioAds.vue')!
     assert.ok(!adsVue.includes('studio-ad-badge'), '广告角标已按新版设计移除')
     assert.ok(adsVue.includes('sponsored noopener noreferrer'), '外链必须带 sponsored')
     const data = plan.files.get('theme/studio/theme-data.mjs')!
     assert.ok(data.includes('CodeRabbit'))
     assert.ok(!data.includes('无内容'), '既无图片也无链接的空条目应被过滤')
+    assert.ok(!data.includes('homeOrder'), '未启用首页区块时不应写 homeOrder')
+    assert.ok(!data.includes('pricing'), '未启用价格方案时不应写 pricing')
+    assert.ok(!data.includes('footer'), '未启用页脚时不应写 footer')
     const css = plan.files.get('theme/studio/studio.css')!
     assert.ok(!css.includes('.studio-ad-badge'), '角标样式应一并移除')
     assert.ok(
-      css.includes('.studio-ads-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }'),
+      css.includes('.studio-ads-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }'),
       '自定义广告必须单列铺满 aside'
     )
     assert.ok(css.includes('border-radius: 7px'), '广告卡片圆角应为 7px')
+    assert.ok(
+      css.includes('.studio-ad-card:hover { border-color: var(--vp-c-brand-1)'),
+      '悬停必须对无链接（div）卡片同样生效'
+    )
+    assert.ok(css.includes('border: 2px solid var(--vp-c-bg-soft)'), '默认边框 2px 且与卡片背景同色')
   } finally { rmTmp(root) }
 })
 
@@ -525,6 +552,73 @@ ok('planThemeFiles：仅价格方案也生成布局，无有效套餐时不生�
     assert.ok(data.includes('"included": false'), '未包含的权益应写入 false')
     const empty = planThemeFiles(vpDir, { features: { pricing: { enabled: true, plans: [{ name: '', features: [] }] } } })
     assert.equal(empty.files.size, 0, '无有效套餐时不应生成主题文件')
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：只开页脚时只生成页脚部件（不 import 首页/广告）', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const plan = planThemeFiles(vpDir, {
+      features: { footer: { enabled: true, copyright: '© 2026 Studio' } }
+    })
+    const keys = [...plan.files.keys()]
+    assert.ok(keys.includes('theme/studio/StudioFooter.vue'))
+    assert.ok(!keys.includes('theme/studio/StudioHome.vue'))
+    assert.ok(!keys.includes('theme/studio/HomeBlock.vue'))
+    assert.ok(!keys.includes('theme/studio/StudioPricing.vue'))
+    assert.ok(!keys.includes('theme/studio/StudioAds.vue'))
+    const layout = plan.files.get('theme/studio/StudioLayout.vue')!
+    assert.ok(layout.includes('<StudioFooter'))
+    assert.ok(layout.includes('useData'), '页脚需要 frontmatter，应引入 useData')
+    assert.ok(!layout.includes('StudioHome'))
+    assert.ok(!layout.includes('StudioAds'))
+    const data = JSON.parse(
+      plan.files.get('theme/studio/theme-data.mjs')!.split('export default ')[1]
+    ) as Record<string, unknown>
+    assert.deepEqual(Object.keys(data), ['footer'], '只开页脚时 theme-data 只应包含 footer')
+  } finally { rmTmp(root) }
+})
+
+ok('planThemeFiles：只开首页区块时生成 StudioHome + 子组件，不生成页脚/广告', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const plan = planThemeFiles(vpDir, {
+      features: { homeBlocks: [{ type: 'cta', title: '开始使用', primaryText: '进入', primaryLink: '/start' }] }
+    })
+    const keys = [...plan.files.keys()]
+    assert.ok(keys.includes('theme/studio/StudioHome.vue'))
+    assert.ok(keys.includes('theme/studio/HomeBlock.vue'))
+    assert.ok(keys.includes('theme/studio/StudioPricing.vue'), 'StudioHome 静态 import 了价格组件，需一并落盘')
+    assert.ok(!keys.includes('theme/studio/StudioFooter.vue'))
+    assert.ok(!keys.includes('theme/studio/StudioAds.vue'))
+    const layout = plan.files.get('theme/studio/StudioLayout.vue')!
+    assert.ok(layout.includes('<StudioHome'))
+    assert.ok(!layout.includes('StudioFooter'))
+    assert.ok(!layout.includes('StudioAds'))
+    const data = JSON.parse(
+      plan.files.get('theme/studio/theme-data.mjs')!.split('export default ')[1]
+    ) as Record<string, unknown>
+    assert.deepEqual(Object.keys(data), ['homeBlocks', 'homeOrder', 'pricing'])
+  } finally { rmTmp(root) }
+})
+
+ok('syncThemeFiles：关闭功能后旧部件与 manifest 一并清理', () => {
+  const { root, vpDir } = mkTmp()
+  try {
+    const backup = new BackupManager(vpDir, root)
+    syncThemeFiles(vpDir, fullTheme, backup)
+    const r = syncThemeFiles(
+      vpDir,
+      { features: { footer: { enabled: true, copyright: '© 2026 Studio' } } },
+      backup
+    )
+    for (const file of ['StudioHome.vue', 'HomeBlock.vue', 'StudioPricing.vue']) {
+      assert.ok(r.removed.includes(`theme/studio/${file}`), `${file} 应被清理`)
+      assert.ok(!fs.existsSync(path.join(vpDir, 'theme', 'studio', file)), `${file} 文件应已删除`)
+    }
+    const manifest = readThemeManifest(vpDir)!
+    assert.ok(manifest.files.includes('theme/studio/StudioFooter.vue'))
+    assert.ok(!manifest.files.includes('theme/studio/StudioHome.vue'))
   } finally { rmTmp(root) }
 })
 
